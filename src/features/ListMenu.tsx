@@ -8,6 +8,7 @@ import { useColors } from '@/ui/theme';
 
 const ICONS: Record<ListMenuAction, IconName> = {
   rename: 'pencil-outline',
+  default: 'star-outline',
   archive: 'archive-outline',
   reopen: 'archive-arrow-up-outline',
 };
@@ -30,7 +31,7 @@ export function ListMenuButton({ onPress, tintColor }: { onPress: () => void; ti
 }
 
 /**
- * O menu da lista: renomear e arquivar (na arquivada, reabrir). As perguntas e os avisos de cada ação são os de
+ * O menu da lista: renomear, "Usar como lista padrão" (`canBeDefault`) e arquivar (na arquivada, reabrir). As perguntas e os avisos de cada ação são os de
  * sempre, de quem passa `onAction`. O mesmo menu de baixo para cima nos três sistemas (ActionSheet), que no iPhone
  * só roda a ação depois de fechar: renomear abre outra janela, e duas de uma vez falham.
  */
@@ -38,6 +39,7 @@ export function ListMenu({
   visible,
   title,
   archived,
+  canBeDefault = false,
   onAction,
   onClose,
 }: {
@@ -45,6 +47,8 @@ export function ListMenu({
   /** O nome da lista. */
   title: string;
   archived: boolean;
+  /** A lista de mercado aberta que ainda não é a padrão da casa (domain/marketListDefault). */
+  canBeDefault?: boolean;
   onAction: (action: ListMenuAction) => void;
   onClose: () => void;
 }) {
@@ -52,7 +56,7 @@ export function ListMenu({
     <ActionSheet
       visible={visible}
       title={title}
-      actions={listMenuActions(archived).map((action) => ({
+      actions={listMenuActions(archived, canBeDefault).map((action) => ({
         label: LIST_MENU_LABELS[action],
         icon: ICONS[action],
         destructive: action === 'archive',

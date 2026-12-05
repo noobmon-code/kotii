@@ -4,6 +4,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { useArchivedLists, useCreateList, useReopenList, useShoppingLists } from '@/data/market';
 import { formatShortDate, toISODate } from '@/domain/dates';
+import { houseMarketList, MARKET_DEFAULT_BADGE, marketDefaultKnown, marketDefaultRowLabel } from '@/domain/marketListDefault';
 import { StaleNotice } from '@/features/health/StaleNotice';
 import { isNetworkFailure } from '@/lib/networkErrors';
 import type { ListKind } from '@/lib/types';
@@ -12,6 +13,7 @@ import { Columns } from '@/ui/desktop';
 import { notify } from '@/ui/dialogs';
 import { moveFocus } from '@/ui/focus';
 import {
+  Badge,
   Button,
   Card,
   CategoryIcon,
@@ -74,6 +76,9 @@ export function ShoppingListsPanel() {
   // O erro só toma o lugar das listas quando não há nenhuma para mostrar: com as guardadas, a busca que falhou
   // (voltar ao app com sinal fraco) as deixa na tela, com um aviso em cima.
   if (!lists.data) return <ErrorNotice error={lists.error} onRetry={() => lists.refetch()} />;
+  // A lista de mercado da casa (o atalho do Hoje, o "Acho que acabou", a despensa): o selo "Padrão", só com o banco
+  // que guarda a escolha (domain/marketListDefault). Trocar é pelo menu da lista.
+  const defaultId = marketDefaultKnown(lists.data) ? houseMarketList(lists.data)?.id : undefined;
 
   return (
     <View style={styles.gap}>
@@ -143,16 +148,30 @@ export function ShoppingListsPanel() {
         ) : lists.data.length ? (
           <Section title="Suas listas">
             <ListCard>
-              {lists.data.map((l) => (
-                <ListRow
-                  key={l.id}
-                  left={<CategoryIcon category={KIND_ART[l.kind] ?? 'outros'} size={44} />}
-                  title={l.name}
-                  subtitle={l.total === 0 ? 'Vazia' : `${l.pending} de ${l.total} ${l.total === 1 ? 'item' : 'itens'} pendentes`}
-                  right={<Icon name="chevron-right" color="textMuted" />}
-                  onPress={() => router.push({ pathname: '/lista/[id]', params: { id: l.id } })}
-                />
-              ))}
+              {lists.data.map((l) => {
+                const subtitle = l.total === 0 ? 'Vazia' : `${l.pending} de ${l.total} ${l.total === 1 ? 'item' : 'itens'} pendentes`;
+                const isDefault = l.id === defaultId;
+                return (
+                  <ListRow
+                    key={l.id}
+                    left={<CategoryIcon category={KIND_ART[l.kind] ?? 'outros'} size={44} />}
+                    title={l.name}
+                    subtitle={subtitle}
+                    right={
+                      isDefault ? (
+                        <Row>
+                          <Badge label={MARKET_DEFAULT_BADGE} tone="primary" />
+                          <Icon name="chevron-right" color="textMuted" />
+                        </Row>
+                      ) : (
+                        <Icon name="chevron-right" color="textMuted" />
+                      )
+                    }
+                    accessibilityLabel={isDefault ? marketDefaultRowLabel(l.name, subtitle) : undefined}
+                    onPress={() => router.push({ pathname: '/lista/[id]', params: { id: l.id } })}
+                  />
+                );
+              })}
             </ListCard>
           </Section>
         ) : null}

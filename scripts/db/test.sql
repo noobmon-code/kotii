@@ -15917,5 +15917,227 @@ begin
   assert not exists (select 1 from auth.users where id = '00000000-0000-0000-0000-0000000007c1'), 'nor the test accounts';
 end $$;
 
+-- ---------------------------------------------------------------------------
+\echo '• lista de mercado padrão da casa: a escolhida, a primeira usada fica e a arquivada passa adiante'
+reset role;
+select set_config('request.jwt.claim.sub', '', false) \gset
+do $$
+declare
+  p text;
+  f text;
+begin
+  assert (select relrowsecurity from pg_class where oid = 'public.household_market_list'::regclass), 'household_market_list has RLS on';
+  -- Cada privilégio por si: com uma lista, has_table_privilege é verdade com qualquer um deles.
+  foreach p in array array['select', 'insert', 'update', 'delete', 'truncate'] loop
+    assert not has_table_privilege('anon', 'public.household_market_list', p), 'anon has no ' || p || ' on household_market_list';
+  end loop;
+  foreach p in array array['select', 'insert', 'update'] loop
+    assert has_table_privilege('authenticated', 'public.household_market_list', p), 'members need ' || p || ' on household_market_list';
+  end loop;
+  foreach p in array array['delete', 'truncate', 'references', 'trigger'] loop
+    assert not has_table_privilege('authenticated', 'public.household_market_list', p), 'members have no ' || p || ' on household_market_list';
+  end loop;
+  foreach p in array array['select', 'insert', 'update', 'delete'] loop
+    assert has_table_privilege('service_role', 'public.household_market_list', p), 'service_role needs ' || p || ' on household_market_list';
+  end loop;
+  f := 'public.set_market_list_default(uuid)';
+  assert has_function_privilege('authenticated', f, 'execute'), 'members call ' || f;
+  assert not has_function_privilege('anon', f, 'execute'), 'anon cannot call ' || f;
+  assert not exists (
+    select 1 from pg_proc pr, aclexplode(pr.proacl) a where pr.oid = f::regprocedure and a.grantee = 0
+  ), 'public has no grant on ' || f;
+  foreach f in array array['public.household_market_list_is_market()', 'public.shopping_lists_move_market_default()'] loop
+    assert not has_function_privilege('authenticated', f, 'execute') and not has_function_privilege('anon', f, 'execute'),
+      'only the triggers run ' || f;
+  end loop;
+  foreach f in array array[
+    'public.open_market_list(text)', 'public.set_market_list_default(uuid)',
+    'public.household_market_list_is_market()', 'public.shopping_lists_move_market_default()'
+  ] loop
+    assert (select not prosecdef and proconfig = array['search_path=""'] from pg_proc where oid = f::regprocedure),
+      f || ' runs as the caller, with a fixed search_path';
+  end loop;
+  assert (
+    select array_agg(confrelid) from pg_constraint where conrelid = 'public.household_market_list'::regclass and contype = 'f'
+  ) = array['public.shopping_lists'::regclass::oid], 'the only foreign key is the list (the household goes with its lists)';
+end $$;
+
+-- O resto roda numa transação desfeita no fim: nada fica para os blocos de depois.
+begin;
+\set user_ml1 '00000000-0000-0000-0000-0000000008a1'
+\set user_ml2 '00000000-0000-0000-0000-0000000008a2'
+\set user_ml3 '00000000-0000-0000-0000-0000000008a3'
+insert into auth.users (id) values (:'user_ml1'), (:'user_ml2'), (:'user_ml3');
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_ml1', false) \gset
+select set_config('test.ml_house', (public.create_household('Casa da Mara', 'Mara')).id::text, false) \gset
+select invite_code as ml_invite from public.households where id = current_setting('test.ml_house')::uuid \gset
+select set_config('request.jwt.claim.sub', :'user_ml2', false) \gset
+select public.join_household(:'ml_invite', 'Mário') \gset
+select set_config('request.jwt.claim.sub', :'user_ml3', false) \gset
+select set_config('test.ml_other', (public.create_household('Casa do Otto', 'Otto')).id::text, false) \gset
+
+-- Mara: a primeira lista que o app usa fica sendo a padrão; a criada depois não toma o lugar; a escolhida vale.
+select set_config('request.jwt.claim.sub', :'user_ml1', false) \gset
+do $$
+declare
+  mercado uuid;
+  churrasco uuid;
+  farmacia uuid;
+begin
+  assert not exists (select 1 from public.household_market_list), 'a new house has no default yet';
+  select id into mercado from public.open_market_list();
+  assert (select list_id from public.household_market_list) = mercado, 'the list the app used becomes the default';
+  assert (select household_id from public.household_market_list) = current_setting('test.ml_house')::uuid, 'of the open household';
+  -- Dentro da transação now() é o mesmo para todas: cada lista nova ganha a sua hora, para a ordem valer.
+  insert into public.shopping_lists (name, kind, created_at) values ('Churrasco', 'mercado', now() + interval '1 minute')
+    returning id into churrasco;
+  assert (select id from public.open_market_list()) = mercado, 'a list created later does not take the place of the default';
+  perform public.set_market_list_default(churrasco);
+  assert (select id from public.open_market_list()) = churrasco, 'the chosen list is the market list';
+  perform public.set_market_list_default(churrasco);
+  assert (select count(*) from public.household_market_list) = 1, 'choosing again changes nothing';
+
+  insert into public.shopping_lists (name, kind) values ('Farmácia', 'farmacia') returning id into farmacia;
+  begin
+    perform public.set_market_list_default(farmacia);
+    raise exception 'FAIL: a pharmacy list became the default';
+  exception when sqlstate 'P0002' then null;
+  end;
+  begin
+    perform public.set_market_list_default(gen_random_uuid());
+    raise exception 'FAIL: an unknown list became the default';
+  exception when sqlstate 'P0002' then null;
+  end;
+  begin
+    update public.household_market_list set list_id = farmacia;
+    raise exception 'FAIL: the default was pointed at a pharmacy list';
+  exception when check_violation then null;
+  end;
+  begin
+    delete from public.household_market_list;
+    raise exception 'FAIL: a member deleted the choice';
+  exception when insufficient_privilege then null;
+  end;
+  assert (select list_id from public.household_market_list) = churrasco, 'the refusals changed nothing';
+  perform set_config('test.ml_mercado', mercado::text, false);
+  perform set_config('test.ml_churrasco', churrasco::text, false);
+end $$;
+
+-- Otto, de outra casa, não vê nem mexe na escolha da casa da Mara.
+select set_config('request.jwt.claim.sub', :'user_ml3', false) \gset
+do $$
+begin
+  assert not exists (select 1 from public.household_market_list), 'another household sees no choice';
+  begin
+    perform public.set_market_list_default(current_setting('test.ml_mercado')::uuid);
+    raise exception 'FAIL: another household chose the default';
+  exception when sqlstate 'P0002' then null;
+  end;
+  begin
+    insert into public.household_market_list (list_id) values (current_setting('test.ml_mercado')::uuid);
+    raise exception 'FAIL: a choice pointed at another household''s list';
+  exception when check_violation or foreign_key_violation or insufficient_privilege then null;
+  end;
+  begin
+    insert into public.household_market_list (household_id, list_id)
+      values (current_setting('test.ml_house')::uuid, current_setting('test.ml_mercado')::uuid);
+    raise exception 'FAIL: a choice written into another household';
+  exception when check_violation or foreign_key_violation or insufficient_privilege then null;
+  end;
+end $$;
+
+-- Mário, da casa: arquivar a padrão passa a escolha para a aberta mais recente das outras; sem outra, fica na
+-- arquivada, e reabri-la a traz de volta.
+select set_config('request.jwt.claim.sub', :'user_ml2', false) \gset
+do $$
+declare
+  mercado uuid := current_setting('test.ml_mercado')::uuid;
+  churrasco uuid := current_setting('test.ml_churrasco')::uuid;
+  feira uuid;
+  festa uuid;
+begin
+  assert (select id from public.open_market_list()) = churrasco, 'the default is the house''s, for every member';
+  update public.shopping_lists set archived_at = now() where id = churrasco;
+  assert (select list_id from public.household_market_list) = mercado, 'archiving the default passes it to the open one';
+  insert into public.shopping_lists (name, kind, created_at) values ('Feira', 'mercado', now() + interval '2 minutes')
+    returning id into feira;
+  assert (select id from public.open_market_list()) = mercado, 'and a list created after that does not take it';
+  update public.shopping_lists set name = 'Mercado do mês' where id = mercado;
+  update public.shopping_lists set archived_at = now() where id = feira;
+  assert (select list_id from public.household_market_list) = mercado, 'renaming it, or archiving another, keeps it';
+
+  update public.shopping_lists set archived_at = now() where id = mercado;
+  assert (select list_id from public.household_market_list) = mercado, 'with no other open market list the choice stays';
+  update public.shopping_lists set archived_at = null where id = mercado;
+  assert (select id from public.open_market_list()) = mercado, 'and reopening it brings the default back';
+
+  -- Arquivada a padrão sem outra aberta, a que abrir depois é a primeira usada: fica.
+  update public.shopping_lists set archived_at = now() where id = mercado;
+  update public.shopping_lists set archived_at = null where id = feira;
+  assert (select id from public.open_market_list()) = feira, 'with the default archived, the newest open one';
+  assert (select list_id from public.household_market_list) = feira, 'and it becomes the default';
+
+  -- Duas arquivadas de uma vez: a escolha vai para uma que continua aberta.
+  update public.shopping_lists set archived_at = null where id in (mercado, churrasco);
+  insert into public.shopping_lists (name, kind, created_at) values ('Festa', 'mercado', now() + interval '3 minutes')
+    returning id into festa;
+  update public.shopping_lists set archived_at = now() where id in (feira, festa);
+  assert (select list_id from public.household_market_list) = churrasco,
+    'archiving the default and the newest together passes it to the newest that stays open: '
+      || (select name from public.shopping_lists where id = (select list_id from public.household_market_list));
+
+  -- A lista apagada leva a escolha; a próxima vez escolhe de novo.
+  delete from public.shopping_lists where id = churrasco;
+  assert not exists (select 1 from public.household_market_list), 'a deleted list takes the choice with it';
+  assert (select id from public.open_market_list()) = mercado, 'then the newest open one';
+  assert (select list_id from public.household_market_list) = mercado, 'becomes the default';
+end $$;
+
+-- As casas de hoje: a migração aplicada de novo, sobre o banco de antes dela e com listas, desfeita no fim.
+reset role;
+drop trigger shopping_lists_move_market_default on public.shopping_lists;
+drop function public.shopping_lists_move_market_default(), public.set_market_list_default(uuid);
+drop table public.household_market_list;
+drop function public.household_market_list_is_market();
+do $$
+declare
+  hm uuid := current_setting('test.ml_house')::uuid;
+  ho uuid := current_setting('test.ml_other')::uuid;
+begin
+  delete from public.shopping_lists where household_id in (hm, ho);
+  insert into public.shopping_lists (household_id, name, kind, created_at) values
+    (hm, 'Mercado', 'mercado', now() - interval '30 days'),
+    (hm, 'Churrasco', 'mercado', now() - interval '1 day'),
+    (hm, 'Feira velha', 'mercado', now()),
+    (hm, 'Farmácia', 'farmacia', now() + interval '1 minute'),
+    (ho, 'Antiga', 'mercado', now());
+  update public.shopping_lists set archived_at = now()
+   where (household_id = hm and name = 'Feira velha') or household_id = ho;
+end $$;
+-- Como nas outras reaplicações: só valem os privilégios que a migração escreve.
+alter default privileges in schema public revoke all on tables from anon, authenticated, service_role;
+\ir ../../supabase/migrations/20261205120000_market_list_default.sql
+do $$
+begin
+  assert (
+    select l.name from public.household_market_list d join public.shopping_lists l on l.id = d.list_id
+     where d.household_id = current_setting('test.ml_house')::uuid
+  ) = 'Churrasco', 'the list the shortcut opened (the newest open market list) becomes the default';
+  assert not exists (select 1 from public.household_market_list where household_id = current_setting('test.ml_other')::uuid),
+    'a house with no open market list gets none';
+  assert has_table_privilege('authenticated', 'public.household_market_list', 'update')
+    and not has_table_privilege('authenticated', 'public.household_market_list', 'delete')
+    and not has_table_privilege('anon', 'public.household_market_list', 'select'),
+    'written by the migration';
+end $$;
+rollback;
+
+do $$
+begin
+  assert not exists (select 1 from auth.users where id = '00000000-0000-0000-0000-0000000008a1'), 'the rollback left no test account';
+  assert to_regclass('public.household_market_list') is not null, 'and the table is still there';
+end $$;
+
 \echo 'OK — todos os testes do banco passaram'
 

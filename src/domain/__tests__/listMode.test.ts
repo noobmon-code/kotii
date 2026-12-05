@@ -189,4 +189,13 @@ describe('listMenuActions: o menu do cabeçalho', () => {
   it('a arquivada: renomear (como antes) e reabrir no lugar de arquivar', () => {
     expect(listMenuActions(true).map((action) => LIST_MENU_LABELS[action])).toEqual(['Renomear lista', 'Reabrir lista']);
   });
+
+  it('a lista de mercado que pode ser a padrão: "Usar como lista padrão" antes de arquivar; na arquivada, nunca', () => {
+    expect(listMenuActions(false, true).map((action) => LIST_MENU_LABELS[action])).toEqual([
+      'Renomear lista',
+      'Usar como lista padrão',
+      'Arquivar lista',
+    ]);
+    expect(listMenuActions(true, true).map((action) => LIST_MENU_LABELS[action])).toEqual(['Renomear lista', 'Reabrir lista']);
+  });
 });

@@ -435,6 +435,17 @@ describe('o atalho "Lista de mercado"', () => {
     expect(marketListShortcut(false, lists)).toEqual({ kind: 'open', id: 'nova' });
   });
 
+  it('sem internet, a padrão da casa, mesmo com outra criada depois', () => {
+    const lists = [
+      { ...list('mercado', 'mercado', '2026-10-01T10:00:00Z'), market_default: true },
+      { ...list('churrasco', 'mercado', '2026-12-04T10:00:00Z'), market_default: false },
+    ];
+    expect(marketListShortcut(false, lists)).toEqual({ kind: 'open', id: 'mercado' });
+    // A padrão arquivada: a aberta mais nova, como o servidor faria.
+    lists[0] = { ...lists[0], archived_at: '2026-12-05T10:00:00Z' };
+    expect(marketListShortcut(false, lists)).toEqual({ kind: 'open', id: 'churrasco' });
+  });
+
   it('sem internet e sem nenhuma guardada, não tem o que abrir', () => {
     expect(marketListShortcut(false, [list('farmacia', 'farmacia', '2026-11-09T10:00:00Z')])).toEqual({ kind: 'offline' });
     expect(marketListShortcut(false, undefined)).toEqual({ kind: 'offline' });

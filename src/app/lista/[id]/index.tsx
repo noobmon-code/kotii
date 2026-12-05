@@ -32,7 +32,9 @@ import {
   useRemoveListItem,
   useRemovePendingListItem,
   useReopenList,
+  useSetMarketListDefault,
   useShoppingList,
+  useShoppingLists,
   useStores,
   useToggleListItem,
 } from '@/data/market';
@@ -77,6 +79,7 @@ import {
   suggestionRow,
   type ListMenuAction,
 } from '@/domain/listMode';
+import { canBeMarketDefault, MARKET_DEFAULT_DONE_TITLE, marketDefaultDone } from '@/domain/marketListDefault';
 import {
   ALL_IN_CART_MESSAGE,
   afterReceipt,
@@ -174,6 +177,9 @@ export default function ShoppingListScreen() {
   const clearChecked = useClearCheckedItems(id);
   const archive = useArchiveList(id);
   const reopen = useReopenList();
+  // As listas abertas dizem qual é a padrão da casa: o menu oferece "Usar como lista padrão" nas outras de mercado.
+  const lists = useShoppingLists();
+  const setDefault = useSetMarketListDefault(id);
   // A ida ao mercado de quem está com o app nesta lista: o selo "Novo" e a pergunta depois de "Limpar".
   const trips = useMarketTrips();
   const endTrip = useEndMarketTrip();
@@ -1001,10 +1007,22 @@ export default function ShoppingListScreen() {
 
   // Aberta pelas "Arquivadas" do painel das listas: daqui ela também volta (pelo cartão do aviso ou pelo menu).
   const reopenList = () => reopen.mutate(list.data!.id, { onError });
+  /**
+   * "Usar como lista padrão": o aviso diz para onde as coisas vão agora, porque esta tela não mostra o selo. Pela
+   * promessa do toque, para o aviso sair também depois de sair da tela.
+   */
+  const makeDefault = () => {
+    const name = list.data!.name;
+    setDefault.mutateAsync().then(
+      () => notify(MARKET_DEFAULT_DONE_TITLE, marketDefaultDone(name)),
+      onError,
+    );
+  };
   /** O menu do cabeçalho: as mesmas perguntas e avisos dos botões que ficavam no fim da tela. */
   const onMenuAction = (action: ListMenuAction) => {
     if (action === 'rename') setRenaming(true);
     else if (action === 'reopen') reopenList();
+    else if (action === 'default') makeDefault();
     else {
       confirmAction('Arquivar lista', 'A lista some das telas, mas as notas e preços continuam.', 'Arquivar', () =>
         archive.mutate(undefined, { onSuccess: () => router.back(), onError }),
@@ -1380,6 +1398,10 @@ export default function ShoppingListScreen() {
         visible={menuOpen}
         title={list.data.name}
         archived={archived}
+        canBeDefault={canBeMarketDefault(
+          lists.data?.find((l) => l.id === list.data.id),
+          lists.data,
+        )}
         onAction={onMenuAction}
         onClose={() => setMenuOpen(false)}
       />

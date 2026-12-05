@@ -15,6 +15,7 @@
 
 import type { Unit } from '@/lib/types';
 
+import { MARKET_DEFAULT_ACTION } from './marketListDefault';
 import { formatQuantity } from './money';
 
 /** `ver`: a lista arquivada, só para ver; `montar`: pondo o que falta; `compra`: no meio das compras. */
@@ -148,18 +149,20 @@ export const BARCODE_BUTTON = { title: 'Código de barras', label: 'Ler código 
 /** O menu do cabeçalho da lista, ao lado da calculadora. */
 export const LIST_MENU_LABEL = 'Opções da lista';
 
-export type ListMenuAction = 'rename' | 'archive' | 'reopen';
+export type ListMenuAction = 'rename' | 'default' | 'archive' | 'reopen';
 
 export const LIST_MENU_LABELS: Record<ListMenuAction, string> = {
   rename: 'Renomear lista',
+  default: MARKET_DEFAULT_ACTION,
   archive: 'Arquivar lista',
   reopen: 'Reabrir lista',
 };
 
 /**
- * O que o menu oferece: renomear (também a arquivada, como antes) e arquivar; na arquivada, reabrir no lugar de
- * arquivar.
+ * O que o menu oferece: renomear (também a arquivada, como antes), "Usar como lista padrão" na lista de mercado
+ * aberta que ainda não é a da casa (`canBeDefault`, domain/marketListDefault) e arquivar; na arquivada, reabrir no
+ * lugar de arquivar. Arquivar, a única que tira algo da tela, fica por último.
  */
-export function listMenuActions(archived: boolean): ListMenuAction[] {
-  return ['rename', archived ? 'reopen' : 'archive'];
+export function listMenuActions(archived: boolean, canBeDefault = false): ListMenuAction[] {
+  return ['rename', ...(canBeDefault && !archived ? (['default'] as const) : []), archived ? 'reopen' : 'archive'];
 }

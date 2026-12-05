@@ -641,7 +641,10 @@ describe('lista que nunca foi aberta neste aparelho', () => {
     });
     await flush();
     expect(mockDb.reads.map((r) => [r.table, r.columns])).toEqual([
-      ['shopping_lists', 'id, name, kind, archived_at, created_at, shopping_list_items(name, product_id, checked_at)'],
+      [
+        'shopping_lists',
+        'id, name, kind, archived_at, created_at, shopping_list_items(name, product_id, checked_at), market_default:household_market_list(list_id)',
+      ],
       ['shopping_list_items', expect.stringContaining('notes, priority, photo_path')],
     ]);
     const ids = ['l2', ...older.slice(0, 7).map((l) => l.id)];
@@ -727,6 +730,73 @@ describe('lista que nunca foi aberta neste aparelho', () => {
     });
     expect(seen.list?.data).toEqual({ id: 'l1', name: 'Mercado', kind: 'mercado', archived_at: null, created_at: '2026-10-19T12:00:00Z' });
     expect(seen.list?.isPending).toBe(false);
+  });
+});
+
+describe('a lista de mercado padrão da casa no resumo', () => {
+  const row = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    name,
+    kind: 'mercado',
+    archived_at: null,
+    created_at: '2026-10-19T12:00:00Z',
+    shopping_list_items: [],
+    ...extra,
+  });
+
+  async function summaries(client: QueryClient) {
+    function Probe() {
+      useShoppingLists();
+      return null;
+    }
+    await act(async () => {
+      renderers.push(create(<QueryClientProvider client={client}><Probe /></QueryClientProvider>));
+    });
+    await flush();
+    return client.getQueryData<Record<string, unknown>[]>(['lists']) ?? [];
+  }
+
+  it('a escolha vem embutida na lista dela: a padrão diz sim, as outras não', async () => {
+    onlineManager.setOnline(true);
+    mockDb.lists = [
+      row('l1', 'Churrasco', { market_default: [] }),
+      row('l2', 'Mercado', { market_default: [{ list_id: 'l2' }] }),
+    ];
+    const lists = await summaries(newClient());
+    expect(lists.map((l) => [l.name, l.market_default])).toEqual([
+      ['Churrasco', false],
+      ['Mercado', true],
+    ]);
+    expect(lists[1]).not.toHaveProperty('shopping_list_items');
+    expect(mockDb.reads.filter((r) => r.table === 'shopping_lists')).toHaveLength(1);
+  });
+
+  it('banco de antes da migração: lê de novo sem a escolha, e as listas vêm sem o campo', async () => {
+    onlineManager.setOnline(true);
+    mockDb.replies.push({
+      op: 'select',
+      reply: {
+        data: null,
+        error: { code: 'PGRST200', message: "Could not find a relationship between 'shopping_lists' and 'household_market_list' in the schema cache" },
+      },
+    });
+    mockDb.lists = [row('l1', 'Churrasco'), row('l2', 'Mercado')];
+    const lists = await summaries(newClient());
+    expect(mockDb.reads.filter((r) => r.table === 'shopping_lists').map((r) => r.columns)).toEqual([
+      expect.stringContaining('market_default:household_market_list(list_id)'),
+      'id, name, kind, archived_at, created_at, shopping_list_items(name, product_id, checked_at)',
+    ]);
+    expect(lists.map((l) => l.name)).toEqual(['Churrasco', 'Mercado']);
+    expect(lists.every((l) => !('market_default' in l))).toBe(true);
+  });
+
+  it('outro erro na busca não é a falta da tabela: vira erro, como antes', async () => {
+    onlineManager.setOnline(true);
+    mockDb.replies.push({ op: 'select', reply: { data: null, error: { code: '', message: 'TypeError: Network request failed' } } });
+    mockDb.lists = [row('l1', 'Mercado')];
+    const client = newClient();
+    await summaries(client);
+    expect(mockDb.reads.filter((r) => r.table === 'shopping_lists')).toHaveLength(1);
   });
 });
 
