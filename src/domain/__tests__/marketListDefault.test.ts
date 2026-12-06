@@ -9,6 +9,7 @@ import {
   marketDefaultDone,
   marketDefaultKnown,
   marketDefaultRowLabel,
+  preselectedList,
   type MarketListLike,
 } from '../marketListDefault';
 
@@ -18,6 +19,22 @@ const list = (id: string, created_at: string, extra: Partial<MarketListLike> = {
   archived_at: null,
   created_at,
   ...extra,
+});
+
+describe('a lista que já vem marcada (as compras da dieta)', () => {
+  it('a padrão da casa, não a de mercado mais nova', () => {
+    const lists = [
+      list('farmacia', '2026-12-05T10:00:00Z', { kind: 'farmacia', market_default: false }),
+      list('churrasco', '2026-12-04T10:00:00Z', { market_default: false }),
+      list('mercado', '2026-10-01T10:00:00Z', { market_default: true }),
+    ];
+    expect(preselectedList(lists)?.id).toBe('mercado');
+  });
+
+  it('sem lista de mercado aberta, a primeira oferecida; sem nenhuma, nada (o chip "Nova lista")', () => {
+    expect(preselectedList([list('farmacia', '2026-12-05T10:00:00Z', { kind: 'farmacia' })])?.id).toBe('farmacia');
+    expect(preselectedList([])).toBeUndefined();
+  });
 });
 
 describe('a lista de mercado da casa', () => {
