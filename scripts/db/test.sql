@@ -16117,7 +16117,7 @@ begin
 end $$;
 -- Como nas outras reaplicações: só valem os privilégios que a migração escreve.
 alter default privileges in schema public revoke all on tables from anon, authenticated, service_role;
-\ir ../../supabase/migrations/20261205120000_market_list_default.sql
+\ir ../../supabase/migrations/20261206104550_market_list_default.sql
 do $$
 begin
   assert (

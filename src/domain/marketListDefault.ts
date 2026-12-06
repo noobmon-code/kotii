@@ -3,7 +3,7 @@
 // os prazos de troca) usam a mesma lista, escolhida pela casa no menu da lista. Antes era a aberta criada por último,
 // e quem criava uma lista para o churrasco mudava sem saber para onde tudo isso ia.
 //
-// A escolha fica no banco (household_market_list, supabase/migrations/20261205120000_market_list_default.sql), e a
+// A escolha fica no banco (household_market_list, supabase/migrations/20261206104550_market_list_default.sql), e a
 // regra é a de open_market_list: a escolhida, enquanto aberta; sem ela, a aberta mais recente (que o servidor, na
 // primeira vez que a usa, passa a guardar como a escolhida). As listas que o app lê dizem qual é a escolhida em
 // `market_default`; num banco de antes da migração o campo não vem, e nada aqui muda o que o app fazia.

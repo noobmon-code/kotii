@@ -93,7 +93,7 @@ describe('"Usar como lista padrão" no menu da lista', () => {
 });
 
 describe('a mesma regra que o servidor', () => {
-  const sql = readFileSync(join(__dirname, '../../../supabase/migrations/20261205120000_market_list_default.sql'), 'utf8');
+  const sql = readFileSync(join(__dirname, '../../../supabase/migrations/20261206104550_market_list_default.sql'), 'utf8');
 
   it('open_market_list e o arquivar escolhem a mais nova com o mesmo desempate (created_at desc, id)', () => {
     expect(sql.match(/order by l\.created_at desc, l\.id\b/g)).toHaveLength(2);
