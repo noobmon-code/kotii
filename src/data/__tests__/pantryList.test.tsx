@@ -155,6 +155,17 @@ describe('o que acabou na despensa vai para uma lista', () => {
     expect(mockDb.calls).not.toContain('rpc open_market_list');
   });
 
+  it('sem escolha: a lista padrão da casa (que vem embutida na leitura), mesmo com outra mais nova', async () => {
+    mockDb.lists = [
+      { ...list('Mercado', 'mercado', '2026-10-01T10:00:00Z'), market_default: [{ list_id: 'Mercado' }] },
+      { ...list('Churrasco', 'mercado', '2026-10-15T10:00:00Z'), market_default: [] },
+    ];
+    expect(await finish(rice)).toEqual({ id: 'Mercado', name: 'Mercado', added: true });
+    expect(itemsIn('Mercado')).toEqual(['Arroz']);
+    // A padrão não serve para remédio: a de sempre (sem farmácia aberta, a de farmácia criada no servidor).
+    expect(await finish(pills)).toMatchObject({ name: 'Farmácia', added: true });
+  });
+
   it('a lista escolhida, mesmo não sendo a mais nova', async () => {
     mockDb.lists = [list('Mercado', 'mercado', '2026-10-01T10:00:00Z'), list('Feira', 'mercado', '2026-10-15T10:00:00Z')];
     expect(await finish({ ...rice, listId: 'Mercado' })).toEqual({ id: 'Mercado', name: 'Mercado', added: true });

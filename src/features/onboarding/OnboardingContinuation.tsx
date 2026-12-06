@@ -63,7 +63,7 @@ function NextStep({ house, next }: { house: { id: string; name: string }; next: 
     if (!focused || next !== 'lista' || opening.current) return;
     opening.current = true;
     clearOnboardingNext(house.id);
-    // A lista de mercado da casa nova: a mais recente aberta, ou uma "Mercado" nova (open_market_list).
+    // A lista de mercado da casa nova: a padrão, ou uma "Mercado" nova, que passa a ser a padrão (open_market_list).
     openMarketList()
       .then(
         ({ id }) => router.push({ pathname: '/lista/[id]', params: { id, primeira: '1' } }),

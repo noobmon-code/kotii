@@ -22,7 +22,7 @@ import {
 } from '@/domain/freezer';
 import { genericItem } from '@/domain/genericItem';
 import { describeLots, expiryBadge, expiryStatus, groupPantry, takeOne, type ExpiryStatus, type PantryGroup } from '@/domain/pantry';
-import { listsFor, newListKind } from '@/domain/pantryList';
+import { listsFor, pantryChoiceLabels, pantryListTarget } from '@/domain/pantryList';
 import { formatQuantity } from '@/domain/money';
 import { errorMessage } from '@/lib/supabase';
 import type { PantryItem } from '@/lib/types';
@@ -106,8 +106,8 @@ export function PantryPanel() {
 
   // Primeiro a lista, depois a baixa: se a baixa falhar, o item continua na
   // despensa e repetir não duplica (a lista ignora item já pendente).
-  // Sem `listId`, a lista é a que o menu mostrou como a última (`shownListId`), se ainda está aberta; senão, a mais
-  // nova em que o item cabe, conferida no servidor na hora.
+  // Sem `listId`, a lista é a que o menu mostrou (`shownListId`: a padrão da casa ou a última), se ainda está aberta;
+  // senão, a primeira em que o item cabe (a padrão, senão a mais nova), conferida no servidor na hora.
   // O item vai sem a marca ("Leite desnatado", e não o "Leite IL Desnatado" do produto), com o produto como dica de
   // preço, como na lista e na tela do produto: a marca se escolhe na hora, ou em "Marca preferida" (domain/genericItem).
   // "Está acabando" (`consume` falso) põe na lista do mesmo jeito, sem a baixa: o que sobrou continua na despensa.
@@ -185,17 +185,16 @@ export function PantryPanel() {
     const oldest = group.lots[0];
     const several = group.lots.length > 1;
     const choices = choicesFor(group);
-    const newestList = choices[0];
-    const target = newestList
-      ? `pôr na última lista (“${newestList.name}”)`
-      : `pôr na lista ${newListKind(group.category) === 'farmacia' ? 'da farmácia' : 'de mercado'}`;
+    // Sem escolha: a padrão da casa, quando o item cabe nela; senão, a última lista criada (domain/pantryList).
+    const firstList = choices[0];
+    const target = pantryListTarget(firstList, group.category);
     const actions: SheetAction[] = [];
     // "Acabou" dá baixa; "Está acabando" só põe na lista, e o item continua na despensa até acabar.
     for (const [when, consumeLots, icon] of [
       ['Acabou', true, 'cart-plus'],
       ['Está acabando', false, 'cart-arrow-down'],
     ] as const) {
-      actions.push({ label: `${when} — ${target}`, icon, onPress: () => putOnList(group, consumeLots, undefined, newestList?.id) });
+      actions.push({ label: `${when} — ${target}`, icon, onPress: () => putOnList(group, consumeLots, undefined, firstList?.id) });
       if (choices.length > 1) {
         actions.push({
           label: `${when} — escolher a lista`,
@@ -254,6 +253,10 @@ export function PantryPanel() {
   if (pantry.isPending) return <Loading />;
   if (pantry.isError) return <ErrorNotice error={pantry.error} onRetry={() => pantry.refetch()} />;
 
+  // "Escolher a lista": as listas em que o item cabe, a padrão da casa primeiro, com o que cada uma é.
+  const pickChoices = picking ? choicesFor(picking.group) : [];
+  const pickLabels = pantryChoiceLabels(pickChoices);
+
   const productNames = new Map((products.data ?? []).map((p) => [p.id, p.name]));
   const withStatus = groupPantry(pantry.data, productNames).map((group) => {
     const status = expiryStatus(group.expiresOn, today);
@@ -289,7 +292,7 @@ export function PantryPanel() {
                       right={badge ? <Badge label={badge.label} tone={badge.estimated ? 'neutral' : STATUS_TONE[status.kind]} /> : null}
                       accessibilityLabel={badge ? `${group.name}, ${subtitle}, ${badge.accessibilityLabel}` : undefined}
                       onPress={() => {
-                        // O menu diz qual é a última lista: confere as listas de novo enquanto ele abre.
+                        // O menu diz para qual lista o item vai: confere as listas de novo enquanto ele abre.
                         lists.refetch?.();
                         setSelected(group);
                       }}
@@ -315,8 +318,8 @@ export function PantryPanel() {
         message={picking && !picking.consume ? 'O item continua na despensa até acabar.' : undefined}
         actions={
           picking
-            ? choicesFor(picking.group).map((list, index) => ({
-                label: index === 0 ? `${list.name} (a mais nova)` : list.name,
+            ? pickChoices.map((list, index) => ({
+                label: pickLabels[index],
                 icon: 'cart-plus',
                 onPress: () => putOnList(picking.group, picking.consume, list.id),
               }))

@@ -5,6 +5,7 @@ import { StyleSheet, View } from 'react-native';
 import { useDeleteDietPlan, useDietPlan, usePeople, useUpdateDietPlan } from '@/data/health';
 import { useAddItemsToList, usePendingItemNames, useShoppingLists } from '@/data/market';
 import { formatBRDate, formatShortDate, parseBRDate } from '@/domain/dates';
+import { preselectedList } from '@/domain/marketListDefault';
 import { dietProblem, dietShoppingSelection, type DietMeal, type DietShoppingItem } from '@/domain/health';
 import { parseTimes } from '@/domain/medications';
 import { guessCategory, normalizeSearch } from '@/domain/search';
@@ -401,8 +402,8 @@ function ShoppingSection({ plan, onEdit }: { plan: DietPlan; onEdit: (index: num
   const lists = useShoppingLists();
   const add = useAddItemsToList();
   const openLists = (lists.data ?? []).filter((l) => l.kind !== 'outros');
-  const defaultList = openLists.find((l) => l.kind === 'mercado') ?? openLists[0];
-  // null = criar lista nova; undefined = ainda não escolhida (usa a padrão).
+  const defaultList = preselectedList(openLists);
+  // null = criar lista nova; undefined = ainda não escolhida (usa a lista de mercado da casa).
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const listId = chosen === undefined ? defaultList?.id : (chosen ?? undefined);
   const pending = usePendingItemNames(listId);

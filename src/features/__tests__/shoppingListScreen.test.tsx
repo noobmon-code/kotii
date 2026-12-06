@@ -123,6 +123,7 @@ const mockQueue = {
   reopen: jest.fn(),
   rename: jest.fn(),
   archive: jest.fn(),
+  setDefault: jest.fn<() => Promise<void>>(async () => undefined),
 };
 /**
  * A fila do limpar: guarda as respostas até "a conexão voltar" (deliverClears), como a fila de verdade faz com o
@@ -158,6 +159,9 @@ jest.mock('@/data/market', () => {
     useProducts: () => mockQueries.products,
     usePurchaseRecords: () => mockQueries.purchases,
     useShoppingList: () => mockQueries.list,
+    // As listas abertas (qual é a padrão da casa); sem dizer nada, um banco de antes da escolha.
+    useShoppingLists: () => mockQueries.lists ?? { data: undefined },
+    useSetMarketListDefault: () => ({ mutateAsync: mockQueue.setDefault, isPending: false }),
     useStores: () => mockQueries.stores,
   };
 });
@@ -397,6 +401,8 @@ function choose(label: string) {
 beforeEach(() => {
   Object.assign(mockOpen, { quotes: new Map(), brandQuotes: new Map(), asked: [], brandAsked: [] });
   delete mockQueries.aliases;
+  delete mockQueries.lists;
+  mockQueue.setDefault.mockClear();
   delete mockRouteParams.primeira;
   mockTrips.list = [];
   mockTrips.online = true;
@@ -2108,6 +2114,79 @@ describe('o menu da lista, no cabeçalho ao lado da calculadora: renomear, arqui
     expect(renderer!.root.findAllByType(ShoppingGrid).every((grid) => !grid.props.readOnly)).toBe(true);
     await act(async () => mockSeen.open!((mockQueries.items.data as ShoppingListItem[])[0]));
     expect(typeof mockSeen.editor?.onSave).toBe('function');
+  });
+
+  describe('"Usar como lista padrão"', () => {
+    const summary = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      name,
+      kind: 'mercado',
+      archived_at: null,
+      created_at: '2026-10-01T12:00:00Z',
+      pending: 0,
+      total: 0,
+      items: [],
+      ...extra,
+    });
+
+    it('na lista de mercado que não é a padrão da casa: o menu oferece, antes de arquivar', async () => {
+      mockQueries.lists = loaded([
+        summary('l2', 'Feira', { market_default: true, created_at: '2026-09-01T12:00:00Z' }),
+        summary('l1', 'Mercado', { market_default: false }),
+      ]);
+      await mount();
+      expect(menuChoices()).toEqual(['Renomear lista', 'Usar como lista padrão', 'Arquivar lista']);
+    });
+
+    it('escolhida, vale para a casa: o aviso diz para onde as coisas vão agora', async () => {
+      jest.mocked(notify).mockClear();
+      mockQueries.lists = loaded([summary('l2', 'Feira', { market_default: true }), summary('l1', 'Mercado', { market_default: false })]);
+      await mount();
+      await fromMenu('Usar como lista padrão');
+      expect(mockQueue.setDefault).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(
+        'Lista padrão',
+        'Agora o atalho "Lista de mercado", o "Acho que acabou" e a despensa usam "Mercado", para toda a casa.',
+      );
+    });
+
+    it('o erro (sem internet, a lista arquivada em outro aparelho) vira aviso', async () => {
+      jest.mocked(notify).mockClear();
+      mockQueue.setDefault.mockRejectedValueOnce(new Error('Sem internet agora. Escolha a lista padrão quando a conexão voltar.'));
+      mockQueries.lists = loaded([summary('l2', 'Feira', { market_default: true }), summary('l1', 'Mercado', { market_default: false })]);
+      await mount();
+      await fromMenu('Usar como lista padrão');
+      expect(notify).toHaveBeenCalledWith('Erro', expect.stringContaining('Sem internet agora. Escolha a lista padrão quando a conexão voltar.'));
+      expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('não oferece na que já é a padrão (também a que vale por ser a mais nova), nem num banco sem a escolha', async () => {
+      mockQueries.lists = loaded([summary('l1', 'Mercado', { market_default: true }), summary('l2', 'Feira', { market_default: false })]);
+      await mount();
+      expect(menuChoices()).toEqual(['Renomear lista', 'Arquivar lista']);
+      await act(async () => renderer?.unmount());
+      // Nenhuma escolhida aberta: a da casa é a mais nova, e é esta.
+      mockQueries.lists = loaded([summary('l2', 'Feira', { market_default: false }), summary('l1', 'Mercado', { market_default: false, created_at: '2026-11-01T12:00:00Z' })]);
+      await mount();
+      expect(menuChoices()).toEqual(['Renomear lista', 'Arquivar lista']);
+      await act(async () => renderer?.unmount());
+      // Banco de antes da migração: as listas vêm sem o campo.
+      mockQueries.lists = loaded([summary('l2', 'Feira', { created_at: '2026-12-01T12:00:00Z' }), summary('l1', 'Mercado')]);
+      await mount();
+      expect(menuChoices()).toEqual(['Renomear lista', 'Arquivar lista']);
+    });
+
+    it('nem na lista de farmácia, nem na arquivada', async () => {
+      mockQueries.list = loaded({ id: 'l1', name: 'Farmácia', kind: 'farmacia', archived_at: null, created_at: '2026-10-01T12:00:00Z' });
+      mockQueries.lists = loaded([summary('l2', 'Feira', { market_default: true }), summary('l1', 'Farmácia', { kind: 'farmacia', market_default: false })]);
+      await mount();
+      expect(menuChoices()).not.toContain('Usar como lista padrão');
+      await act(async () => renderer?.unmount());
+      mockQueries.list = loaded({ id: 'l1', name: 'Churrasco', kind: 'mercado', archived_at: '2026-10-20T12:00:00Z', created_at: '2026-10-01T12:00:00Z' });
+      mockQueries.lists = loaded([summary('l2', 'Feira', { market_default: true })]);
+      await mount();
+      expect(menuChoices()).toEqual(['Renomear lista', 'Reabrir lista']);
+    });
   });
 
   it('a lista arquivada reabre pelo aviso e pelo menu, e também se renomeia', async () => {

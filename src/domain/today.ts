@@ -26,6 +26,7 @@ import { warrantyStatus, type WarrantyStatus } from './equipment';
 import type { TodayEntry } from './familyEvents';
 import { billStatus, type BillStatus } from './finance';
 import { splitTimestamp, type VaccineStatus, type WorkoutSession } from './health';
+import { houseMarketList, type MarketListLike } from './marketListDefault';
 import type { RefillAlert, RefillRow } from './medicationStock';
 import type { DoseSlot } from './medications';
 import { expiryStatus, type ExpiryStatus } from './pantry';
@@ -405,26 +406,17 @@ export const MARKET_LIST_SHORTCUT = 'Lista de mercado';
 export const MARKET_LIST_OFFLINE =
   'Sem internet agora, e este aparelho não tem uma lista de mercado aberta guardada. Tente de novo quando a conexão voltar.';
 
-interface ListLike {
-  id: string;
-  kind: string;
-  archived_at: string | null;
-  created_at: string;
-}
-
 /**
- * O que o atalho faz: com internet, pergunta ao servidor (open_market_list: a lista de mercado aberta mais
- * recente da casa, ou uma nova; a que este aparelho guardou pode ter sido arquivada em outro, ou outra pessoa pode
- * ter criado uma agora). Sem internet, abre a mais recente das que o aparelho guardou; sem nenhuma, avisa (criar
- * lista precisa de internet).
+ * O que o atalho faz: com internet, pergunta ao servidor (open_market_list: a lista de mercado padrão da casa, ou,
+ * sem ela, a aberta mais recente, ou uma nova; a que este aparelho guardou pode ter sido arquivada em outro, ou outra
+ * pessoa pode ter escolhido outra agora). Sem internet, abre a da casa entre as que o aparelho guardou, pela mesma
+ * regra (domain/marketListDefault); sem nenhuma, avisa (criar lista precisa de internet).
  */
 export function marketListShortcut(
   online: boolean,
-  lists: readonly ListLike[] | undefined,
+  lists: readonly MarketListLike[] | undefined,
 ): { kind: 'ask' } | { kind: 'open'; id: string } | { kind: 'offline' } {
   if (online) return { kind: 'ask' };
-  const newest = (lists ?? [])
-    .filter((list) => list.kind === 'mercado' && !list.archived_at)
-    .reduce<ListLike | null>((best, list) => (!best || list.created_at > best.created_at ? list : best), null);
-  return newest ? { kind: 'open', id: newest.id } : { kind: 'offline' };
+  const house = houseMarketList(lists);
+  return house ? { kind: 'open', id: house.id } : { kind: 'offline' };
 }

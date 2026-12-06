@@ -16,6 +16,7 @@ import type { CartPantryEntry } from '@/domain/cartPantry';
 import { pendingSameItem } from '@/domain/genericItem';
 import { LinkIndex, type ListLink, type OpenListItem } from '@/domain/listLinks';
 import { longCycleKeyOf } from '@/domain/longCycle';
+import { MARKET_DEFAULT_GONE, MARKET_DEFAULT_NOT_READY, MARKET_DEFAULT_OFFLINE } from '@/domain/marketListDefault';
 import type { MarketTrip } from '@/domain/marketTrips';
 import {
   cartPurchases,
@@ -51,7 +52,7 @@ import type {
 } from '@/lib/types';
 import { newUuid } from '@/lib/uuid';
 
-import { isMissingColumn, isMissingFunction } from './missingSchema';
+import { isMissingColumn, isMissingFunction, isMissingTable } from './missingSchema';
 import { isProductMergedAway, LISTED_PRODUCT_SOURCES, withFreshProducts } from './productMerge';
 import { refreshStoreNames } from './storeNameRefresh';
 
@@ -73,7 +74,11 @@ export function unlessListQueueBusy<T>(fetch: (context: QueryFunctionContext) =>
   };
 }
 
-type ListSummary = ShoppingList & ListSummaryCounts;
+/**
+ * `market_default`: a lista de mercado padrão da casa (domain/marketListDefault). Ausente num banco de antes da
+ * escolha, e na cópia guardada por uma versão de antes dela: o menu não oferece a escolha até a próxima busca.
+ */
+type ListSummary = ShoppingList & ListSummaryCounts & { market_default?: boolean };
 
 /**
  * Quem guarda os ids dos itens que este aparelho pôs em cada lista (lib/addedItems, ligado em lib/queryClient):
@@ -150,23 +155,43 @@ async function preloadListItems(client: QueryClient, listIds: string[]) {
  * os itens inteiros só das mais novas, à parte (ver preloadListItems).
  */
 async function fetchListSummaries({ client }: QueryFunctionContext): Promise<ListSummary[]> {
-  const rows = unwrap(
-    await supabase
-      .from('shopping_lists')
-      .select('id, name, kind, archived_at, created_at, shopping_list_items(name, product_id, checked_at)')
-      .is('archived_at', null)
-      .order('created_at', { ascending: false }),
-  ) as (ShoppingList & { shopping_list_items: ListItemRef[] })[];
+  const rows = (await readOpenLists(
+    'id, name, kind, archived_at, created_at, shopping_list_items(name, product_id, checked_at)',
+  )) as (ShoppingList & MarketDefaultRow & { shopping_list_items: ListItemRef[] })[];
   void preloadListItems(
     client,
     rows.slice(0, PRELOADED_LISTS).map((row) => row.id),
   );
-  return rows.map(({ shopping_list_items, ...list }): ListSummary => ({
+  return rows.map(({ shopping_list_items, market_default, ...list }): ListSummary => ({
     ...list,
+    ...marketDefaultOf(market_default),
     pending: shopping_list_items.filter((i) => !i.checked_at).length,
     total: shopping_list_items.length,
     items: shopping_list_items.map(({ name, product_id, checked_at }) => ({ name, product_id, checked_at })),
   }));
+}
+
+/**
+ * A escolha da casa, embutida na lista (household_market_list aponta para ela): a linha da padrão traz uma, as
+ * outras nenhuma. A RLS só mostra a da casa aberta.
+ */
+const MARKET_DEFAULT_EMBED = 'market_default:household_market_list(list_id)';
+
+/** Como a lista vem do banco: `market_default` é a escolha embutida (ausente sem a tabela). */
+type MarketDefaultRow = { market_default?: { list_id: string }[] | null };
+
+const marketDefaultOf = (embedded: MarketDefaultRow['market_default']): { market_default?: boolean } =>
+  Array.isArray(embedded) ? { market_default: embedded.length > 0 } : {};
+
+/**
+ * As listas abertas, das mais novas para as mais antigas, com a escolha da casa. Num banco de antes da migração (sem
+ * a tabela, o PostgREST não acha a relação), lê de novo sem ela: as listas vêm sem `market_default`.
+ */
+async function readOpenLists(columns: string): Promise<unknown[]> {
+  const read = (select: string) =>
+    supabase.from('shopping_lists').select(select).is('archived_at', null).order('created_at', { ascending: false });
+  const answer = await read(`${columns}, ${MARKET_DEFAULT_EMBED}`);
+  return unwrap(isMissingTable(answer.error, 'household_market_list') ? await read(columns) : answer) as unknown[];
 }
 
 const listSummaries = unlessListQueueBusy(fetchListSummaries);
@@ -371,6 +396,32 @@ export function useReopenList() {
   });
 }
 
+/**
+ * "Usar como lista padrão" (domain/marketListDefault): a lista passa a ser a de mercado da casa, para todos. Como
+ * renomear, não fica esperando na fila sem internet (MARKET_DEFAULT_OFFLINE). A lista arquivada ou apagada em outro
+ * aparelho antes do toque não vira a padrão (P0002, MARKET_DEFAULT_GONE). As listas são buscadas de novo também no
+ * erro: a padrão pode ter mudado em outro aparelho.
+ */
+export function useSetMarketListDefault(listId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      if (!onlineManager.isOnline()) throw new Error(MARKET_DEFAULT_OFFLINE);
+      const answer = await supabase.rpc('set_market_list_default', { p_list_id: listId });
+      if ((answer.error as { code?: unknown } | null)?.code === 'P0002') throw new Error(MARKET_DEFAULT_GONE);
+      if (answer.error && isMissingFunction(answer.error, 'set_market_list_default')) throw new Error(MARKET_DEFAULT_NOT_READY);
+      unwrap(answer);
+    },
+    onSuccess: () => {
+      queryClient.setQueryData<ListSummary[]>(['lists'], (lists) =>
+        lists?.map((l) => (l.market_default === undefined ? l : { ...l, market_default: l.id === listId })),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['lists'] });
+    },
+    onError: () => queryClient.invalidateQueries({ queryKey: ['lists'] }),
+  });
+}
+
 /** Renomear sem internet: a fila da lista é dos itens, e o nome não entra nela. */
 export const RENAME_LIST_OFFLINE = 'Sem internet agora. Renomeie a lista quando a conexão voltar.';
 
@@ -523,16 +574,17 @@ export function usePendingItemNames(listId: string | undefined) {
 }
 
 /**
- * A lista de mercado aberta mais recente da casa; sem nenhuma, cria uma com
- * `name`. No servidor, numa transação com trava por casa: duas pessoas ao
- * mesmo tempo não criam duas.
+ * A lista de mercado da casa: a padrão, enquanto aberta; sem ela, a aberta mais
+ * recente (que passa a ser a padrão); sem nenhuma, cria uma com `name`
+ * (domain/marketListDefault). No servidor, numa transação com trava por casa:
+ * duas pessoas ao mesmo tempo não criam duas.
  */
 async function openMarketList(name = 'Mercado'): Promise<{ id: string; name: string }> {
   return unwrap(await supabase.rpc('open_market_list', { p_name: name }).single()) as { id: string; name: string };
 }
 
 /**
- * O atalho "Lista de mercado" da tela Hoje: a lista de mercado aberta mais recente da casa, ou uma nova "Mercado"
+ * O atalho "Lista de mercado" da tela Hoje: a lista de mercado da casa (a padrão), ou uma nova "Mercado"
  * (openMarketList, no servidor: a que a tela guardou pode ter sido arquivada em outro aparelho). As listas são
  * buscadas de novo: a criada agora entra em Compras → Listas.
  */
@@ -546,7 +598,7 @@ export function useOpenMarketList() {
 
 /**
  * Vários itens de uma vez; sem `listId`, cria uma lista de mercado nova. Com
- * `reuseMarketList`, usa a lista de mercado aberta mais recente (ou cria uma,
+ * `reuseMarketList`, usa a lista de mercado da casa (a padrão, ou cria uma,
  * openMarketList) e não repete o que já está pendente nela: quem chama pode
  * ainda não ter visto uma lista ou um item postos agora há pouco.
  */
@@ -702,7 +754,7 @@ function useAddToOpenList<T extends NewListItem>(add: (queryClient: QueryClient,
 }
 
 /**
- * Põe um item na lista de mercado aberta mais recente (ou cria "Mercado").
+ * Põe um item na lista de mercado da casa (a padrão, ou cria "Mercado").
  * Usado pela despensa: "acabou -> comprar de novo". Se o item já está
  * pendente na lista, não duplica (`added: false`), então repetir é seguro.
  */
@@ -711,9 +763,9 @@ export function useAddToMarketList() {
 }
 
 /**
- * O item que acabou na despensa. `listId`: a lista que a pessoa escolheu (sem ela, a mais nova). `shownListId`: a
- * "última lista" que o menu mostrou; vale enquanto estiver aberta, para o item ir para a lista que o menu disse,
- * mesmo que outra tenha sido criada depois em outro aparelho.
+ * O item que acabou na despensa. `listId`: a lista que a pessoa escolheu (sem ela, a padrão ou a mais nova).
+ * `shownListId`: a lista que o menu mostrou ("a lista padrão" ou "a última lista"); vale enquanto estiver aberta, para o
+ * item ir para a lista que o menu disse, mesmo que outra tenha sido criada ou escolhida depois em outro aparelho.
  */
 export interface PantryListItem extends NewListItem {
   listId?: string;
@@ -721,9 +773,10 @@ export interface PantryListItem extends NewListItem {
 }
 
 /**
- * Despensa, "acabou": põe o item na lista escolhida ou, sem escolha, na lista
- * aberta mais nova em que ele cabe (listsFor), lida agora no servidor: a que
- * outra pessoa criou há pouco também conta. Sem nenhuma, a de mercado (ou a
+ * Despensa, "acabou": põe o item na lista escolhida ou, sem escolha, na padrão
+ * da casa quando ele cabe nela, senão na lista aberta mais nova em que cabe
+ * (listsFor), lidas agora no servidor: a que outra pessoa criou ou escolheu há
+ * pouco também conta. Sem nenhuma, a de mercado (ou a
  * de farmácia, para remédio) de sempre, achada ou criada sob a trava da casa.
  *
  * O item entra por add_to_list, que só grava se a lista ainda está aberta,
@@ -736,9 +789,9 @@ export interface PantryListItem extends NewListItem {
 async function addToPantryList(queryClient: QueryClient, { listId, shownListId, ...item }: PantryListItem): Promise<ListedItem> {
   const tried = new Set<string>();
   for (;;) {
-    const open = unwrap(
-      await supabase.from('shopping_lists').select('id, name, kind, created_at').is('archived_at', null).order('created_at', { ascending: false }),
-    ) as ListChoice[];
+    const open = ((await readOpenLists('id, name, kind, created_at')) as (ListChoice & MarketDefaultRow)[]).map(
+      ({ market_default, ...list }): ListChoice => ({ ...list, ...marketDefaultOf(market_default) }),
+    );
     let list: { id: string; name: string } | undefined;
     if (listId) {
       list = open.find((l) => l.id === listId);
@@ -790,7 +843,7 @@ const PANTRY_LIST_ATTEMPTS = 3;
 /** add_to_list: a lista não está mais aberta (P0002). */
 const isListNotOpen = (error: unknown) => (error as { code?: unknown } | null)?.code === 'P0002';
 
-/** O item que acabou na despensa vai para a última lista criada, ou para a que a pessoa escolheu. */
+/** O item que acabou na despensa vai para a padrão da casa (ou a última lista criada), ou para a que a pessoa escolheu. */
 export function useAddToPantryList() {
   return useAddToOpenList(addToPantryList);
 }

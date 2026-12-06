@@ -3,7 +3,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { StaleNotice } from '@/features/health/StaleNotice';
 import { ShoppingListsPanel } from '@/features/ShoppingListsPanel';
-import { ErrorNotice } from '@/ui/primitives';
+import { Badge, ErrorNotice, ListRow } from '@/ui/primitives';
 
 // O painel das listas (Compras > Listas), com a busca das listas trocada por respostas prontas: com as listas guardadas,
 // a busca que falha (voltar ao app com sinal fraco) não as tira da tela.
@@ -72,5 +72,41 @@ describe('o painel das listas quando a busca falha', () => {
   it('com a busca dando certo, nenhum aviso', async () => {
     await mount({ data: [FEIRA], isPending: false, isError: false, error: null, refetch: jest.fn() });
     expect(renderer!.root.findAllByType(StaleNotice)).toHaveLength(0);
+  });
+});
+
+describe('o selo da lista de mercado padrão da casa', () => {
+  const MERCADO = { ...FEIRA, id: 'l2', name: 'Mercado', created_at: '2026-10-01T12:00:00Z', pending: 0, total: 0 };
+  const badges = () => renderer!.root.findAllByType(Badge).map((badge) => badge.props.label);
+  const row = (title: string) => renderer!.root.findAllByType(ListRow).find((entry) => entry.props.title === title)!;
+
+  it('na escolhida, mesmo não sendo a mais nova, com o leitor de tela dizendo o que é', async () => {
+    await mount({
+      data: [{ ...FEIRA, market_default: false }, { ...MERCADO, market_default: true }],
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+    expect(badges()).toEqual(['Padrão']);
+    expect(row('Mercado').props.accessibilityLabel).toBe('Mercado, lista padrão da casa, Vazia');
+    expect(row('Feira').props.accessibilityLabel).toBeUndefined();
+  });
+
+  it('nenhuma escolhida aberta: a mais nova, que é para onde o atalho vai', async () => {
+    await mount({
+      data: [{ ...FEIRA, market_default: false }, { ...MERCADO, market_default: false }],
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+    expect(badges()).toEqual(['Padrão']);
+    expect(row('Feira').props.accessibilityLabel).toBe('Feira, lista padrão da casa, 2 de 3 itens pendentes');
+  });
+
+  it('banco de antes da escolha (as listas sem o campo): nenhum selo', async () => {
+    await mount({ data: [FEIRA, MERCADO], isPending: false, isError: false, error: null, refetch: jest.fn() });
+    expect(badges()).toEqual([]);
   });
 });

@@ -111,6 +111,20 @@ describe('"Acabou" na despensa', () => {
     expect(mockConsume).toHaveBeenCalledWith(['d-Arroz']);
   });
 
+  it('com a lista padrão da casa: o menu diz que vai para ela, mesmo com outra mais nova, e a escolha a mostra primeiro', async () => {
+    mockLists.data = [
+      { ...list('Feira', 'mercado', '2026-10-15T10:00:00Z'), market_default: false },
+      { ...list('Mercado', 'mercado', '2026-10-01T10:00:00Z'), market_default: true },
+    ];
+    const actions = await actionsOf('Arroz');
+    expect(actions.slice(0, 2).map((a) => a.label)).toEqual(['Acabou — pôr na lista padrão (“Mercado”)', 'Acabou — escolher a lista']);
+    await act(async () => actions[0].onPress());
+    expect(mockAdd).toHaveBeenCalledWith(expect.objectContaining({ name: 'Arroz', listId: undefined, shownListId: 'l-Mercado' }));
+    act(() => actions.find((a) => a.label === 'Acabou — escolher a lista')!.onPress());
+    const picker = renderer!.root.findAllByType(ActionSheet)[1];
+    expect((picker.props.actions as SheetAction[]).map((a) => a.label)).toEqual(['Mercado (a padrão)', 'Feira (a mais nova)']);
+  });
+
   it('com uma lista só em que o item cabe, não há o que escolher', async () => {
     const labels = (await actionsOf('Dipirona')).map((a) => a.label);
     expect(labels[0]).toBe('Acabou — pôr na última lista (“Farmácia”)');
