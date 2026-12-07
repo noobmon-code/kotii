@@ -5,6 +5,7 @@
 import type { ListKind, Unit } from '@/lib/types';
 import { toISODate } from './dates';
 import { genericItem } from './genericItem';
+import { stockKey } from './sameItem';
 import { normalizeSearch } from './search';
 
 export const RECENT_DAYS = 90;
@@ -52,8 +53,9 @@ export function listQuantity(quantity: number, unit: Unit): number {
 
 /**
  * O que já está na lista: nomes (normalizeSearch), produtos e, em `keys`, o
- * item sem a marca (genericItem): com "Leite IL Desnatado" na lista, "Leite
- * desnatado" não é sugerido.
+ * item sem a marca (genericItem, pela chave das faixas, stockKey): com "Leite
+ * IL Desnatado" na lista, "Leite desnatado" não é sugerido; com "Queijo
+ * mussarela", a fatiada também não.
  */
 export interface ListExclusion {
   names: Set<string>;
@@ -69,7 +71,7 @@ export function listExclusion(
   return {
     names: new Set([...items.map((i) => normalizeSearch(i.name)), ...justListed]),
     productIds: new Set(items.flatMap((i) => (i.product_id ? [i.product_id] : []))),
-    keys: new Set(items.map((i) => genericItem(i.name, i.category).key)),
+    keys: new Set(items.map((i) => stockKey(genericItem(i.name, i.category).key))),
   };
 }
 
@@ -79,7 +81,7 @@ export function isExcluded(item: { name: string; category: string; productId: st
   return (
     exclude.names.has(normalizeSearch(item.name)) ||
     Boolean(item.productId && exclude.productIds.has(item.productId)) ||
-    Boolean(exclude.keys?.has(genericItem(item.name, item.category).key))
+    Boolean(exclude.keys?.has(stockKey(genericItem(item.name, item.category).key)))
   );
 }
 
@@ -93,9 +95,10 @@ export interface PurchaseGroup {
 
 /**
  * Junta as compras pelo item sem a marca (genericItem: "Leite IL Desnatado" e
- * "Leite Italac Desnatado" são uma compra só, de "Leite desnatado"), só as de
+ * "Leite Italac Desnatado" são uma compra só, de "Leite desnatado"; e pela
+ * chave das faixas, stockKey: a muçarela fatiada e a em peça também), só as de
  * `days` dias para cá, e tira o que não cabe na lista ou já está nela. O
- * produto da última compra vai junto como dica de preço.
+ * produto da última compra vai junto como dica de preço, e o nome é o dela.
  */
 export function groupPurchases(
   records: PurchaseRecord[],
@@ -106,7 +109,7 @@ export function groupPurchases(
   for (const record of records) {
     const time = Date.parse(record.at);
     if (!record.name.trim() || Number.isNaN(time) || time < since || time > now.getTime()) continue;
-    const key = genericItem(record.name, record.category).key;
+    const key = stockKey(genericItem(record.name, record.category).key);
     byItem.set(key, [...(byItem.get(key) ?? []), record]);
   }
 

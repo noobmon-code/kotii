@@ -10,9 +10,11 @@ import {
   spelledOut,
   spelledOutFirstWords,
   spellOut,
+  stockKey,
   termWords,
   wordOverlap,
 } from '../sameItem';
+import { genericItem } from '../genericItem';
 import { guessCategory } from '../search';
 import { sameListedName } from '../similarNames';
 
@@ -697,5 +699,31 @@ describe('spelledOutFirstWords', () => {
     const words = spelledOutFirstWords(['leite', 'leite']);
     expect(words).toEqual(expect.arrayContaining(['leite', 'lte', 'lt']));
     expect(words).toEqual([...new Set(words)].sort());
+  });
+});
+
+describe('stockKey: a chave das faixas de compras', () => {
+  const key = (name: string) => stockKey(genericItem(name, 'laticinios').key);
+
+  it('a muçarela fatiada e a em peça são a muçarela; a ralada não', () => {
+    expect(key('Queijo Mussarela Fatiado')).toBe(key('Queijo Muçarela'));
+    expect(key('Mussarela fatiada')).toBe(key('Queijo Mussarela'));
+    expect(key('QUEIJO MUSSARELA PECA')).toBe(key('Queijo Mussarela'));
+    expect(key('Queijo Mussarela Ralado')).not.toBe(key('Queijo Mussarela'));
+    // O "mesmo item" da revisão não muda: a fatiada continua um tipo dela.
+    expect(genericItem('Mussarela fatiada', 'laticinios').key).not.toBe(genericItem('Queijo Mussarela', 'laticinios').key);
+  });
+
+  it('os outros tipos ficam na chave', () => {
+    expect(stockKey(genericItem('Leite desnatado', 'laticinios').key)).toBe(genericItem('Leite desnatado', 'laticinios').key);
+    expect(stockKey(genericItem('Leite desnatado', 'laticinios').key)).not.toBe(stockKey(genericItem('Leite integral', 'laticinios').key));
+  });
+});
+
+describe('a mesma palavra em outra grafia', () => {
+  it('mozarela e muzarela são a mussarela', () => {
+    expect(itemIdentity('Queijo Mozarela', 'laticinios')?.key).toBe('mussarela');
+    expect(itemIdentity('MUZARELA FAT', 'laticinios')?.key).toBe('mussarela');
+    expect(fit('Queijo muçarela', 'QUEIJO MOZARELA KG')).toBe('mesmo');
   });
 });

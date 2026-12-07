@@ -2,8 +2,21 @@
 // (usar um nome que a casa já tem, digitar um nome) e os nomes que a pessoa
 // já deu a outros itens desta mesma nota. A tela só aplica o que sai daqui.
 
+import { genericItem } from './genericItem';
+import { LOOSE_UNITS, PACKAGING } from './nameWords';
 import type { ItemOverride, ProductChoice } from './receiptReview';
-import { knownName, similarNames, type NameCandidate, type NameIndex, type SimilarName } from './similarNames';
+import { normalizeSearch } from './search';
+import {
+  knownName,
+  nameSizes,
+  sameSizes,
+  similarNameKey,
+  similarNames,
+  suggestedName,
+  type NameCandidate,
+  type NameIndex,
+  type SimilarName,
+} from './similarNames';
 
 /** Os produtos que existem (o catálogo da tela): só dá para ligar o item a um deles. */
 interface Products {
@@ -120,3 +133,105 @@ export function withEntry<T>(record: Readonly<Record<string, T>>, key: string, v
   else next[key] = value;
   return next;
 }
+
+// ---------------------------------------------------------------------------
+// A sugestão de cada item e o "Usar as N sugestões"
+
+/** Um produto da casa, como o catálogo da tela tem. */
+interface HouseProduct {
+  id: string;
+  name: string;
+  category: string;
+}
+
+/** Os produtos da casa por item sem a marca (genericItem: "i:mussarela|26=fatiado"), só dos itens que o app conhece. */
+export type ProductsByItem = ReadonlyMap<string, readonly HouseProduct[]>;
+
+export function productsByItem(products: readonly HouseProduct[]): ProductsByItem {
+  const byItem = new Map<string, HouseProduct[]>();
+  for (const product of products) {
+    const { key } = genericItem(product.name, product.category);
+    if (key.startsWith('i:')) byItem.set(key, [...(byItem.get(key) ?? []), product]);
+  }
+  return byItem;
+}
+
+/** As palavras do nome (sem acento), sem número, tamanho, embalagem nem unidade solta. */
+const plainWords = (name: string) =>
+  normalizeSearch(name)
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 1 && !/\d/.test(word) && !PACKAGING.has(word) && !LOOSE_UNITS.has(word));
+
+/**
+ * O produto da casa que é o mesmo item do nome lido ("QJO MUSS FAT" e "Queijo Mussarela Fatiado"), quando a casa tem
+ * um só desse item (genericItem: o mesmo item e o mesmo tipo; dois produtos do item, como duas marcas de arroz, não
+ * dizem qual). Com tamanho nos dois nomes, só o mesmo tamanho. Um produto com marca ("Queijo Mussarela Tirolez") só
+ * para o nome que traz a marca dele (cada palavra, ou o começo dela com 4 letras ou mais); um produto sem marca
+ * ("Queijo Mussarela") é o item de qualquer marca, como a casa compra. Na dúvida, nada.
+ */
+export function sameItemProduct(name: string, category: string, byItem: ProductsByItem): SimilarName | null {
+  const { key } = genericItem(name, category);
+  if (!key.startsWith('i:')) return null;
+  const found = byItem.get(key);
+  if (found?.length !== 1) return null;
+  const [product] = found;
+  const sizes = [nameSizes(name).sizes, nameSizes(product.name).sizes];
+  if (sizes[0].length && sizes[1].length && !sameSizes(sizes[0], sizes[1])) return null;
+  const generic = genericItem(product.name, product.category);
+  if (generic.branded) {
+    const itemWords = new Set(plainWords(generic.name));
+    const brand = plainWords(product.name).filter((word) => !itemWords.has(word));
+    // O nome do produto não deu para separar do item (uma abreviação nele): sem saber a marca, nada.
+    if (!brand.length) return null;
+    const line = plainWords(name);
+    const has = (word: string) => line.some((other) => other === word || (other.length >= 4 && word.startsWith(other)));
+    if (!brand.every(has)) return null;
+  }
+  return {
+    name: product.name,
+    category: product.category,
+    productId: product.id,
+    source: 'produto',
+    listItemIds: [],
+    key: similarNameKey(product.name),
+    closeness: 'parecido',
+    confident: true,
+  };
+}
+
+// As sugestões já feitas, por índice da casa e catálogo (os mesmos objetos enquanto a tela não os refaz): a tela pede a
+// de cada item a cada desenho, e a conta passa pelo índice inteiro.
+const SUGGESTIONS = new WeakMap<NameIndex, WeakMap<ProductsByItem, Map<string, SimilarName | null>>>();
+
+/**
+ * A sugestão do item da nota que ficou como produto novo: o nome que a casa já usa e cabe nele (suggestedName) ou, sem
+ * ele, o único produto da casa do mesmo item (sameItemProduct). Só sugere: nada muda sem o toque.
+ */
+export function receiptNameSuggestion(name: string, category: string, house: NameIndex, byItem: ProductsByItem): SimilarName | null {
+  let byCatalog = SUGGESTIONS.get(house);
+  if (!byCatalog) SUGGESTIONS.set(house, (byCatalog = new WeakMap()));
+  let known = byCatalog.get(byItem);
+  if (!known) byCatalog.set(byItem, (known = new Map()));
+  const cacheKey = `${category}\u0000${name}`;
+  if (!known.has(cacheKey)) known.set(cacheKey, suggestedName(name, house, { category }) ?? sameItemProduct(name, category, byItem));
+  return known.get(cacheKey) ?? null;
+}
+
+/** O cartão de cima, com dois ou mais itens com sugestão: "3 itens têm um produto da casa sugerido." */
+export function bulkSuggestionText(count: number): string {
+  return `${count} itens têm um nome da casa sugerido. Confira e use todos de uma vez.`;
+}
+
+/** O botão que usa todas as sugestões: "Usar as 3 sugestões". */
+export const bulkSuggestionButton = (count: number) => `Usar as ${count} sugestões`;
+
+/** Depois do "Usar as N sugestões": o que mudou (também o que o leitor de tela ouve). */
+export function bulkUsedText(count: number): string {
+  return count === 1 ? '1 item passou a usar o nome da casa.' : `${count} itens passaram a usar o nome da casa.`;
+}
+
+/** Desfaz o que o "Usar as N sugestões" fez, nos itens que ainda estão como ele deixou. */
+export const bulkUndoButton = (count: number) => (count === 1 ? 'Desfazer' : `Desfazer os ${count}`);
+
+/** O "Usar as N sugestões" só aparece com duas ou mais: com uma, o próprio item já tem o "Usar". */
+export const BULK_SUGGESTIONS_FROM = 2;

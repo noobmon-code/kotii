@@ -1,7 +1,7 @@
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { useFreezePantryItems, useFreezer } from '@/data/freezer';
@@ -144,7 +144,21 @@ import {
   WEIGHT_SAVED_NOT_SHOWN,
   WEIGHT_UNREADABLE,
 } from '@/domain/receiptWeight';
-import { houseNameOverride, keptName, noteNames, sameProduct, typedNameActions, withEntry } from '@/domain/receiptNames';
+import {
+  BULK_SUGGESTIONS_FROM,
+  bulkSuggestionButton,
+  bulkSuggestionText,
+  bulkUndoButton,
+  bulkUsedText,
+  houseNameOverride,
+  keptName,
+  noteNames,
+  productsByItem,
+  receiptNameSuggestion,
+  sameProduct,
+  typedNameActions,
+  withEntry,
+} from '@/domain/receiptNames';
 import {
   buildConfirmPayload,
   allArrived,
@@ -168,9 +182,7 @@ import {
   sameListedName,
   similarNameHint,
   similarNames,
-  suggestedName,
   type NameCandidate,
-  type NameIndex,
   type SimilarName,
 } from '@/domain/similarNames';
 import { canRenameStore, printedNameLine } from '@/domain/storeName';
@@ -186,8 +198,10 @@ import { handConfirmedReceipt } from '@/lib/finishPurchase';
 import { goBackOr } from '@/lib/navigation';
 import { errorMessage } from '@/lib/supabase';
 import type { ReceiptItem } from '@/lib/types';
+import { useAnnounce } from '@/ui/announce';
 import { Actions, Columns, useDesktop } from '@/ui/desktop';
 import { askYesNo, confirmAction, notify } from '@/ui/dialogs';
+import { moveFocus } from '@/ui/focus';
 import { PickerModal } from '@/ui/PickerModal';
 import { SheetModal } from '@/ui/SheetModal';
 import {
@@ -385,6 +399,22 @@ export default function ReceiptScreen() {
     [products.data, openList.data, purchases.data],
   );
 
+  // Os produtos da casa por item sem a marca: a sugestão do mesmo item, quando a casa tem um só dele (domain/receiptNames).
+  const sameItems = useMemo(() => productsByItem(products.data ?? []), [products.data]);
+  // Os itens que o "Usar as N sugestões" mudou: o "Desfazer" deles fica no cartão de cima, com o foco.
+  const [bulkUsed, setBulkUsed] = useState<string[]>([]);
+  const bulkUseRef = useRef<View>(null);
+  const bulkUndoRef = useRef<View>(null);
+  // Para onde vai o foco depois do toque, quando o botão do outro lado já estiver na tela (o efeito abaixo).
+  const bulkFocus = useRef<'undo' | 'use' | null>(null);
+  const bulkAnnounce = useAnnounce();
+  useEffect(() => {
+    const target = bulkFocus.current;
+    if (!target) return;
+    bulkFocus.current = null;
+    moveFocus(target === 'undo' ? bulkUndoRef : bulkUseRef);
+  });
+
   // Produtos ligados aos itens (os escolhidos na revisão valem): o histórico
   // deles alimenta o alerta de preço.
   const linkedProducts = useMemo(() => {
@@ -426,6 +456,18 @@ export default function ReceiptScreen() {
   const editingItem = editing && !('adding' in editing) ? editing.item : undefined;
 
   const resolvedItems = new Map(items.map((item) => [item.id, resolveItem(item, overrides[item.id], catalog, purchasedOn, freezer)]));
+  // Na revisão, a sugestão de cada produto novo cujo nome a pessoa não decidiu (domain/receiptNames): o nome que a
+  // casa já usa e cabe nele, ou o único produto da casa do mesmo item. O item mostra a dele; com duas ou mais, o
+  // cartão de cima usa todas de uma vez.
+  const suggestions = new Map<string, SimilarName>();
+  for (const item of isDraft ? items : []) {
+    const resolved = resolvedItems.get(item.id)!;
+    if (resolved.product.kind !== 'new' || keptNames[item.id] === resolved.productName) continue;
+    const similar = receiptNameSuggestion(resolved.product.name, resolved.category, houseNames, sameItems);
+    if (similar) suggestions.set(item.id, similar);
+  }
+  // Os itens que o "Usar as N sugestões" mudou e que ainda estão como ele deixou (cada um pode ter sido desfeito).
+  const bulkLeft = bulkUsed.filter((itemId) => beforeUse[itemId] && resolvedItems.has(itemId));
   // Produto que sumiu do catálogo com a revisão aberta (foi juntado com outro em outro aparelho).
   const gone = goneProducts(items, overrides, catalog);
   // A oferta de excluir o produto de antes (ou o aviso de excluído): some enquanto uma linha em tela aponta para ele.
@@ -526,15 +568,36 @@ export default function ReceiptScreen() {
    * "Usar": o item fica com um nome que a casa já usa (o que muda está em
    * domain/receiptNames). Como o item estava fica guardado, para "Desfazer".
    */
-  function applyHouseName(itemId: string, chosen: Pick<NameCandidate, 'name' | 'category' | 'productId'>) {
+  function applyHouseName(itemId: string, chosen: Pick<NameCandidate, 'name' | 'category' | 'productId'>): boolean {
     const current = resolvedItems.get(itemId);
-    if (!current) return;
+    if (!current) return false;
     const change = houseNameOverride(chosen, current, catalog);
     keepName(itemId, change);
     // O item já estava com esse produto: nada muda, nada a desfazer.
-    if (sameProduct(change.product, current.product)) return;
+    if (sameProduct(change.product, current.product)) return false;
     setBeforeUse((prev) => ({ ...prev, [itemId]: { override: overrides[itemId], keptName: keptNames[itemId] } }));
     override(itemId, change);
+    return true;
+  }
+
+  /**
+   * "Usar as N sugestões": cada item com sugestão fica com ela, como no "Usar" dele (cada um com o seu "Desfazer"), e
+   * o cartão de cima diz quantos mudaram, com o "Desfazer" de todos, que recebe o foco (o botão tocado sai da tela).
+   */
+  function applyAllSuggestions() {
+    const used = [...suggestions].filter(([itemId, similar]) => applyHouseName(itemId, similar)).map(([itemId]) => itemId);
+    if (!used.length) return;
+    setBulkUsed(used);
+    bulkAnnounce.announce(bulkUsedText(used.length));
+    bulkFocus.current = 'undo';
+  }
+
+  /** O "Desfazer" do cartão de cima: os itens que ainda estão como o "Usar as N sugestões" deixou voltam a como eram. */
+  function undoAllSuggestions() {
+    bulkLeft.forEach(undoHouseName);
+    setBulkUsed([]);
+    bulkAnnounce.clear();
+    bulkFocus.current = 'use';
   }
 
   /**
@@ -1586,6 +1649,37 @@ export default function ReceiptScreen() {
           </Text>
         ) : null}
 
+        {/* As sugestões de nome de uma vez só, em vez de item por item; depois, o "Desfazer" de todas, com o foco. */}
+        {isDraft && (bulkLeft.length > 0 || suggestions.size >= BULK_SUGGESTIONS_FROM) ? (
+          <Card style={styles.gapSm}>
+            {bulkLeft.length > 0 ? (
+              <>
+                <Text variant="small">{bulkUsedText(bulkLeft.length)}</Text>
+                <Button
+                  ref={bulkUndoRef}
+                  title={bulkUndoButton(bulkLeft.length)}
+                  icon="undo-variant"
+                  variant="secondary"
+                  compact
+                  onPress={undoAllSuggestions}
+                />
+              </>
+            ) : null}
+            {suggestions.size >= BULK_SUGGESTIONS_FROM ? (
+              <>
+                <Text variant="small">{bulkSuggestionText(suggestions.size)}</Text>
+                <Button
+                  ref={bulkUseRef}
+                  title={bulkSuggestionButton(suggestions.size)}
+                  icon="check-all"
+                  variant="secondary"
+                  onPress={applyAllSuggestions}
+                />
+              </>
+            ) : null}
+          </Card>
+        ) : null}
+
         <Section
           title={`Itens (${items.length})`}
           action={
@@ -1638,8 +1732,7 @@ export default function ReceiptScreen() {
                 onChangeExpiry={(iso) => override(item.id, { expiryManual: true, expiresOn: iso })}
                 freezer={freezer}
                 onToggleFrozen={(on) => setOverrides((prev) => ({ ...prev, [item.id]: toggleFrozen(prev[item.id], on) }))}
-                houseNames={houseNames}
-                keepsName={keptNames[item.id] === resolved.productName}
+                similar={suggestions.get(item.id) ?? null}
                 onUseName={(name) => applyHouseName(item.id, name)}
                 onKeepName={() => {
                   const name = resolved.productName;
@@ -1683,6 +1776,8 @@ export default function ReceiptScreen() {
       {desktop ? null : removeButton}
       {/* O anúncio da oferta de excluir o produto de antes, no navegador: fora do cartão, que ela deixa quando sai. */}
       {leftOffer.region}
+      {/* O anúncio do "Usar as N sugestões", no navegador: fora do cartão, que muda quando ele age. */}
+      {bulkAnnounce.region}
 
       {renamingStore && noteStore ? (
         <RenameStoreModal store={noteStore} stores={stores.data ?? []} onClose={() => setRenamingStore(false)} />
@@ -1945,8 +2040,7 @@ function DraftItemCard({
   onChangeExpiry,
   freezer,
   onToggleFrozen,
-  houseNames,
-  keepsName,
+  similar,
   onUseName,
   onKeepName,
   previousName,
@@ -1975,10 +2069,8 @@ function DraftItemCard({
   /** Os dias do congelador (useFreezer): null sem ele no banco. */
   freezer: FreezeDays | null;
   onToggleFrozen: (on: boolean) => void;
-  /** Os nomes que a casa já usa (domain/similarNames). */
-  houseNames: NameIndex;
-  /** A pessoa já decidiu o nome deste produto novo: sem sugestão. */
-  keepsName: boolean;
+  /** A sugestão de nome deste produto novo (domain/receiptNames, receiptNameSuggestion); null sem nenhuma. */
+  similar: SimilarName | null;
   onUseName: (name: SimilarName) => void;
   onKeepName: () => void;
   /** Depois de "Usar": o nome que o item tinha antes (null se não tinha produto); undefined sem nada a desfazer. */
@@ -1986,12 +2078,6 @@ function DraftItemCard({
   onUndoName: () => void;
 }) {
   const { product } = resolved;
-  // Produto novo com o nome que veio da leitura: se a casa já usa um nome que serve, a sugestão fica no próprio item.
-  const newName = product.kind === 'new' ? product.name : null;
-  const similar = useMemo(
-    () => (newName && !keepsName ? suggestedName(newName, houseNames, { category: resolved.category }) : null),
-    [newName, keepsName, houseNames, resolved.category],
-  );
 
   const productLabel =
     product.kind === 'existing'

@@ -25,6 +25,28 @@ export const LOOSE_UNITS: ReadonlySet<string> = new Set([
   'litro', 'litros', 'quilo', 'quilos', 'kilo', 'kilos', 'grama', 'gramas', 'unidade', 'unidades',
 ]);
 
+// A mesma palavra em outra grafia (sem acento, no singular): a nota escreve "MUCARELA", a casa "Mussarela", outra
+// "Mozarela". Uma grafia só, para os nomes parecidos (similarNames) e para o "mesmo item" (sameItem, junto das
+// abreviações). Lista fechada: entra só a palavra que, com certeza, é a mesma (decisão do dono, 2026-12-07: a
+// muçarela e a mussarela viravam dois produtos).
+export const SPELLINGS: Readonly<Record<string, string>> = {
+  mucarela: 'mussarela',
+  muzarela: 'mussarela',
+  mozarela: 'mussarela',
+  mozzarela: 'mussarela',
+  mozzarella: 'mussarela',
+  muzzarela: 'mussarela',
+  catchup: 'ketchup',
+  catsup: 'ketchup',
+  xampu: 'shampoo',
+  yogurte: 'iogurte',
+};
+
+/** A palavra na grafia de SPELLINGS ("mucarela" e "mozarelas" são "mussarela"); as outras ficam como vieram. */
+export function sameSpelling(word: string): string {
+  return SPELLINGS[word] ?? SPELLINGS[singular(word)] ?? word;
+}
+
 /** A palavra no singular ("limoes" -> "limao", "papeis" -> "papel", "bananas" -> "banana"). */
 export function singular(word: string): string {
   // "sem-gas" já está pronto (ver parseName em similarNames).

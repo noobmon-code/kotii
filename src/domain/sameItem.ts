@@ -10,7 +10,7 @@
 
 import { categoryGroup, isHouseArt, ITEM_ART_EXCEPTIONS, ITEM_ART_RULES } from './itemArt';
 import { compileTerms, firstMention, firstProductTerm, isConnector, productTerms, termRegex, termText, wordForms } from './itemTerms';
-import { LOOSE_UNITS, OTHER_THING, PACKAGING, singular } from './nameWords';
+import { LOOSE_UNITS, OTHER_THING, PACKAGING, singular, SPELLINGS } from './nameWords';
 import { packageSize, samePackageSize } from './packageSize';
 
 // ---------------------------------------------------------------------------
@@ -121,6 +121,8 @@ const SPELLED_OUT: readonly (readonly [string, string])[] = [
   ['^lt desnatado', 'leite desnatado'],
   ['^lt semidesnatado', 'leite semidesnatado'],
   ['^lt uht', 'leite uht'],
+  // A mesma palavra em outra grafia ("MOZARELA" é a mussarela): a lista de nameWords, a mesma dos nomes parecidos.
+  ...Object.entries(SPELLINGS),
 ];
 const SPELLED_OUT_WORDS = SPELLED_OUT.map(([from, to], at) => ({
   from: from.replace(/^\^/, '').split(' '),
@@ -429,6 +431,11 @@ interface KindDimension {
    * casa, não "outra marca"). Não muda o "mesmo item" nem a chave.
    */
   brandTerms?: readonly string[];
+  /**
+   * Valores que só dizem como o mesmo alimento vem (a muçarela fatiada ou em peça): para as faixas de compras
+   * ("Acho que acabou", "Comprados recentemente"), comprar um é comprar o item (stockKey). Não muda o "mesmo item".
+   */
+  sameStock?: readonly string[];
 }
 
 const FLAVORS: Readonly<Record<string, readonly string[]>> = {
@@ -606,7 +613,13 @@ const KINDS: readonly KindDimension[] = [
     values: { moida: ['moida', 'moido'], bife: ['bife'], cubos: ['cubos', 'picadinho'], iscas: ['iscas', 'tiras'], peca: ['peca'] },
   },
   { keys: ['carne'], values: { bovina: ['bovina', 'bovino', 'boi'], suina: ['suina', 'suino', 'porco'] } },
-  { keys: ['queijo', 'presunto', 'peito_peru', 'mortadela', 'salame'], values: { ralado: ['ralado'], fatiado: ['fatiado', 'fatias', 'fat'], peca: ['peca'] } },
+  // A muçarela fatiada e a em peça são a mesma compra para as faixas (decisão do dono, 2026-12-07: "comprei muçarela
+  // ontem e ele diz que não compro há 56 dias"); a ralada (o parmesão do macarrão) é outra.
+  {
+    keys: ['queijo', 'presunto', 'peito_peru', 'mortadela', 'salame'],
+    values: { ralado: ['ralado', 'ralada'], fatiado: ['fatiado', 'fatiada', 'fatias', 'fat'], peca: ['peca'] },
+    sameStock: ['fatiado', 'peca'],
+  },
   { keys: ['tomate'], values: { cereja: ['cereja', 'grape'], italiano: ['italiano'] }, strict: ['cereja'] },
   // O sabor do tempero pronto: "TEMPERO ALHO E SAL" é tempero, e não alho.
   { keys: ['tempero'], values: { alho_sal: ['alho e sal', 'alho'], baiano: ['baiano'], completo: ['completo'] } },
@@ -739,6 +752,22 @@ export function keyNamesBrand(key: string): boolean {
       const brands = /^\d+$/.test(at) ? KINDS[Number(at)]?.brands : undefined;
       return brands != null && values.split(',').some((value) => brands.includes(value));
     });
+}
+
+/**
+ * A chave do item para as faixas de compras (genericItem, sem os tipos `sameStock`): "i:mussarela|26=fatiado" é
+ * "i:mussarela", porque a muçarela fatiada comprada ontem é a muçarela que a casa compra. O resto da chave fica.
+ */
+export function stockKey(key: string): string {
+  const [head, ...parts] = key.split('|');
+  const kept = parts.flatMap((part) => {
+    const [at, values = ''] = part.split('=');
+    const same = /^\d+$/.test(at) ? KINDS[Number(at)]?.sameStock : undefined;
+    if (!same) return [part];
+    const left = values.split(',').filter((value) => !same.includes(value));
+    return left.length ? [`${at}=${left.join(',')}`] : [];
+  });
+  return [head, ...kept].join('|');
 }
 
 /** As palavras que são uma marca dentro de um tipo de qualquer marca (`brandTerms`: o Kuat, a Sukita, o Sprite). */

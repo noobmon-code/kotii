@@ -35,6 +35,34 @@ describe('restockSuggestions', () => {
     expect(items[0].quantity).toBe(12);
   });
 
+  it('a muçarela fatiada comprada ontem é a muçarela de sempre: não sugere (caso do dono, 2026-12-07)', () => {
+    const cheese = { category: 'laticinios' } as const;
+    const records = [
+      // "Queijo Muçarela" a cada 20 dias, a última há 41.
+      rec('Queijo Muçarela', '2026-07-08', cheese),
+      rec('Queijo Muçarela', '2026-07-28', cheese),
+      rec('Queijo Muçarela', '2026-08-17', cheese),
+    ];
+    expect(restockSuggestions(records, { now: NOW }).map((i) => i.name)).toEqual(['Queijo Muçarela']);
+    // Ontem, a fatiada (outra grafia também): é a mesma compra, e nada é sugerido.
+    expect(restockSuggestions([...records, rec('Queijo Mussarela Fatiada', '2026-09-26', cheese)], { now: NOW })).toEqual([]);
+    // A ralada (o parmesão do macarrão) é outra compra: a muçarela continua sugerida.
+    const grated = rec('Queijo Mussarela Ralado', '2026-09-26', cheese);
+    expect(restockSuggestions([...records, grated], { now: NOW }).map((i) => i.name)).toEqual(['Queijo Muçarela']);
+  });
+
+  it('com a muçarela (de qualquer jeito) na lista, a fatiada não é sugerida', () => {
+    const cheese = { category: 'laticinios' } as const;
+    const records = [
+      rec('Queijo Mussarela Fatiado', '2026-07-08', cheese),
+      rec('Queijo Mussarela Fatiado', '2026-07-28', cheese),
+      rec('Queijo Mussarela Fatiado', '2026-08-17', cheese),
+    ];
+    expect(restockSuggestions(records, { now: NOW })).toHaveLength(1);
+    const exclude = listExclusion([{ name: 'Queijo muçarela', category: 'laticinios', product_id: null }]);
+    expect(restockSuggestions(records, { now: NOW, exclude })).toEqual([]);
+  });
+
   it('aprende intervalos de até 45 dias: as três compras cabem no histórico quando o item vence', () => {
     // A cada 45 dias, última há 45 (a primeira há 135): sugere.
     const every45 = [rec('Sabão', '2026-05-15'), rec('Sabão', '2026-06-29'), rec('Sabão', '2026-08-13')];
