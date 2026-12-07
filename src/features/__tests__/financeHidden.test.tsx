@@ -122,6 +122,7 @@ jest.mock('@/features/health/useHealthOverview', () => ({
 }));
 jest.mock('@/features/InstallAppCard', () => ({ InstallAppCard: () => null }));
 jest.mock('@/features/MarketTrip', () => ({ MarketTripBanner: () => null }));
+jest.mock('@/features/PantryActions', () => ({ usePantryActions: () => ({ open: jest.fn(), element: null }) }));
 jest.mock('@/features/PendingReceiptCard', () => ({ pendingReceiptListRow: () => null }));
 jest.mock('@/features/RecentPurchases', () => ({
   useJustListed: () => ({ pending: new Set<string>(), add: jest.fn(), drop: jest.fn() }),

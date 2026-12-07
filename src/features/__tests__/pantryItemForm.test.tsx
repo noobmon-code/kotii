@@ -21,6 +21,7 @@ const mockState: { id: string; item: PantryItem | undefined; available: boolean 
 };
 const mockSave = jest.fn<(input: SavePantryInput) => void>();
 const mockThaw = jest.fn<(input: { ids: string[]; thawedOn: string }) => Promise<ThawedRow[]>>();
+const mockConsume = jest.fn<(ids: string[]) => Promise<void>>();
 
 jest.mock('expo-router', () => ({ useLocalSearchParams: () => ({ id: mockState.id }) }));
 jest.mock('react-native-safe-area-context', () => {
@@ -34,6 +35,7 @@ jest.mock('@/ui/dialogs', () => ({ askYesNo: jest.fn(), confirmAction: jest.fn()
 jest.mock('@/lib/navigation', () => ({ closeWindow: jest.fn() }));
 jest.mock('@/lib/supabase', () => ({ errorMessage: (error: { message?: string }) => error?.message ?? String(error) }));
 jest.mock('@/data/home', () => ({
+  useConsumePantryItems: () => ({ mutateAsync: mockConsume, isPending: false }),
   usePantryItem: () => ({ data: mockState.item, isPending: false, isError: false, error: null }),
   useSavePantryItem: () => ({
     isPending: false,
@@ -94,6 +96,7 @@ beforeEach(() => {
   mockState.rows = [{ id: 'x' }];
   mockSave.mockReset();
   mockThaw.mockReset();
+  mockConsume.mockReset();
   jest.mocked(notify).mockClear();
   jest.mocked(confirmAction).mockReset();
   jest.mocked(closeWindow).mockClear();
@@ -305,6 +308,29 @@ describe('a compra mudou em outro aparelho', () => {
     await open(stored());
     await tap(button('Salvar'));
     expect(notify).toHaveBeenCalledWith('A despensa mudou', 'Este item da despensa mudou em outro aparelho e nada foi salvo. Abra de novo e confira.');
+    expect(closeWindow).not.toHaveBeenCalled();
+  });
+});
+
+describe('"Consumido / descartado" no formulário', () => {
+  it('a compra que já existe sai da despensa e a tela fecha; o item novo não tem o botão', async () => {
+    await open();
+    expect(button('Consumido / descartado')).toBeUndefined();
+    await act(async () => renderer!.unmount());
+
+    // A vencida, aberta pelo Hoje ou por "Editar" na despensa: dá baixa só nela.
+    await open(stored({ expires_on: day(-3), expiry_source: 'manual' }));
+    await tap(button('Consumido / descartado'));
+    expect(mockConsume).toHaveBeenCalledWith(['a']);
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(closeWindow).toHaveBeenCalledWith('despensa/[id]');
+  });
+
+  it('a baixa que falha avisa e a tela fica', async () => {
+    mockConsume.mockRejectedValueOnce(new Error('Sem internet agora.'));
+    await open(stored());
+    await tap(button('Consumido / descartado'));
+    expect(notify).toHaveBeenCalledWith('Erro', 'Sem internet agora.');
     expect(closeWindow).not.toHaveBeenCalled();
   });
 });

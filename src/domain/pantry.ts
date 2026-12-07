@@ -54,6 +54,8 @@ export const thawedLotNote = (thawedOn: string, today: string) =>
 /** "Usei 1" e o congelador quando a compra mudou em outro aparelho no meio. */
 export const PANTRY_CHANGED = 'A despensa mudou enquanto isso. Confira e tente de novo.';
 export const PANTRY_CHANGED_TITLE = 'A despensa mudou';
+/** A baixa de uma compra: acabou, foi comida ou foi para o lixo (a vencida). No menu da despensa e no formulário. */
+export const PANTRY_CONSUMED_ACTION = 'Consumido / descartado';
 
 /**
  * Validade estimada sem o usuário digitar: validade aprendida do produto

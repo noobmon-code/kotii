@@ -89,6 +89,9 @@ const mockSaveSetting = jest.fn(async ({ itemKey, change }: { itemKey: string; c
 const mockFocus = { blur: [] as (() => void)[], focus: [] as (() => void)[] };
 const mockAddItems = jest.fn(async (_: unknown) => ({ id: 'mercado' }));
 const mockOpenList = jest.fn(async () => ({ id: 'mercado', name: 'Mercado' }));
+// A baixa da despensa (o "Consumido / descartado" do menu que a linha da despensa abre) e o "Acabou" que põe na lista.
+const mockConsume = jest.fn();
+const mockAddToPantryList = jest.fn(async (_: unknown) => ({ added: true, name: 'Mercado' }));
 
 jest.mock('expo-router', () => ({
   router: { push: jest.fn() },
@@ -160,10 +163,18 @@ jest.mock('@/data/home', () => ({
   useChoreRotations: () => mockQuery(undefined),
   useChores: () => ({ ...mockQuery(mockData.chores), ...mockData.overrides.chores }),
   useCompleteChore: () => ({ mutate: jest.fn(), isPending: false }),
+  useConsumePantryItems: () => ({ mutate: mockConsume, mutateAsync: async (ids: string[]) => mockConsume(ids), isPending: false }),
   useDoses: () => mockQuery([]),
   useMedications: () => mockQuery(mockData.medications),
   usePantry: () => mockQuery(mockData.pantry),
+  useTakeOneFromPantry: () => ({ mutate: jest.fn(), isPending: false }),
   useToggleDose: () => ({ mutate: jest.fn(), isPending: false }),
+}));
+jest.mock('@/data/freezer', () => ({
+  ...jest.requireActual<typeof import('@/data/freezer')>('@/data/freezer'),
+  useFreezer: () => ({ available: false, days: null }),
+  useFreezePantryItems: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useThawPantryItems: () => ({ mutateAsync: jest.fn(), isPending: false }),
 }));
 jest.mock('@/data/family', () => ({
   useFamilyCalendar: () => ({ calendar: { events: [], days: [], people: mockData.people }, refetch: jest.fn() }),
@@ -185,6 +196,7 @@ jest.mock('@/data/house', () => ({
 jest.mock('@/data/market', () => ({
   useAddItemsToList: () => ({ mutateAsync: mockAddItems, isPending: false }),
   useAddToMarketList: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useAddToPantryList: () => ({ mutateAsync: mockAddToPantryList, isPending: false }),
   useAddToPharmacyList: () => ({ mutateAsync: jest.fn() }),
   useOpenMarketList: () => ({ mutateAsync: mockOpenList }),
   usePurchaseRecords: () => ({ ...mockQuery(mockData.purchases), ...mockData.overrides.purchases }),
@@ -507,6 +519,59 @@ describe('os blocos por urgência', () => {
     expect(badge('Peixe')).toEqual({ label: '~ venceu há 2 dias', tone: 'neutral' });
     // O lugar e a conta não mudam: a estimada e a do congelador pedem atenção como antes.
     expect(page()).toContain('6 coisas pedem sua atenção.');
+  });
+
+  it('tocar na despensa abre o menu da despensa só com aquela compra: "Consumido / descartado" dá baixa nela, "Acabou" põe na lista', async () => {
+    settledHouse();
+    // Duas compras do mesmo produto: a vencida no Hoje, e a outra ainda boa. A linha é a da compra que venceu.
+    mockData.pantry = [
+      { ...pantry('Queijo', '2026-11-08'), id: 'queijo-velho', product_id: 'p-queijo' },
+      { ...pantry('Queijo', '2026-12-20'), id: 'queijo-novo', product_id: 'p-queijo', purchased_on: '2026-11-09' },
+    ];
+    mockData.lists = [list('Mercado', 0)];
+    mockConsume.mockClear();
+    mockAddToPantryList.mockClear();
+    await mount();
+    expect(rowsOf(TODAY_BLOCK_TITLES.agora)).toEqual(['Queijo']);
+    const sheet = () => renderer!.root.findAllByType(ActionSheet).find((a) => a.props.visible);
+    const labels = () => (sheet()!.props.actions as { label: string }[]).map((a) => a.label);
+    const press = async (label: string) => {
+      const menu = sheet()!;
+      const action = (menu.props.actions as { label: string; onPress: () => void }[]).find((a) => a.label === label)!;
+      // O que o menu faz com a escolha: fecha e roda a ação (o momento de rodar, no iOS, é do ActionSheet).
+      await act(async () => {
+        menu.props.onClose();
+        action.onPress();
+      });
+    };
+    const open = async () => {
+      const row = section(TODAY_BLOCK_TITLES.agora)!.findAllByType(ListRow).find((r) => r.props.title === 'Queijo')!;
+      await act(async () => row.props.onPress());
+    };
+
+    await open();
+    // O menu, e não o formulário: nada foi aberto por cima.
+    expect(router.push).not.toHaveBeenCalled();
+    expect(sheet()!.props.title).toBe('Queijo');
+    expect(labels()).toContain('Consumido / descartado');
+    expect(labels()).toContain('Ver preços');
+    expect(labels()).toContain('Editar validade e quantidade');
+    expect(labels().some((label) => label.startsWith('Acabou — '))).toBe(true);
+    // Uma compra só: nada de "(tudo)", que levaria junto a que ainda está boa.
+    expect(labels()).not.toContain('Consumido / descartado (tudo)');
+
+    await press('Consumido / descartado');
+    expect(mockConsume).toHaveBeenCalledWith(['queijo-velho'], expect.anything());
+    expect(sheet()).toBeUndefined();
+
+    await open();
+    await press(labels().find((label) => label.startsWith('Acabou — '))!);
+    expect(mockAddToPantryList).toHaveBeenCalledWith(expect.objectContaining({ name: 'Queijo', productId: 'p-queijo' }));
+    expect(mockConsume).toHaveBeenLastCalledWith(['queijo-velho']);
+
+    await open();
+    await press('Editar validade e quantidade');
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/despensa/[id]', params: { id: 'queijo-velho' } });
   });
 
   it('a despensa mostra até seis nos dois blocos juntos, e o "Ver todos" leva a Compras → Despensa', async () => {

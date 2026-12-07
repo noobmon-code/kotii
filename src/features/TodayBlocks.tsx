@@ -24,7 +24,7 @@ import type { useHealthOverview } from '@/features/health/useHealthOverview';
 import { pendingReceiptListRow } from '@/features/PendingReceiptCard';
 import { useSupplyTodayRows } from '@/features/SuppliesSection';
 import { errorMessage } from '@/lib/supabase';
-import type { Bill, Equipment, ListKind, Member } from '@/lib/types';
+import type { Bill, Equipment, ListKind, Member, PantryItem } from '@/lib/types';
 import { notify } from '@/ui/dialogs';
 import { IconArt } from '@/ui/iconArt';
 import {
@@ -60,6 +60,8 @@ export interface TodayRowContext {
   /** Com Finanças ligada: as contas acima do normal e o "pagar" de cada uma. */
   billsAbove: ReadonlyMap<string, unknown>;
   onPay: (bill: Bill) => void;
+  /** O toque numa compra da despensa: abre o menu dela (o da despensa, só com essa compra). */
+  onPantry: (item: PantryItem) => void;
 }
 
 /**
@@ -68,7 +70,7 @@ export interface TodayRowContext {
  * divisor depois do ícone; a chave leva o assunto (os ids de assuntos diferentes não se cruzam no mesmo cartão).
  */
 export function useTodayRow(context: TodayRowContext): (item: TodayItem) => ReactElement {
-  const { today, health, members, rotations, equipment, storeNames, billsAbove, onPay } = context;
+  const { today, health, members, rotations, equipment, storeNames, billsAbove, onPay, onPantry } = context;
   const toggleDose = useToggleDose(today);
   const completeChore = useCompleteChore();
   const healthRows = useHealthRows(health, today);
@@ -184,7 +186,9 @@ export function useTodayRow(context: TodayRowContext): (item: TodayItem) => Reac
               badge ? <Badge label={badge.label} tone={badge.estimated ? 'neutral' : status.kind === 'vencido' ? 'danger' : 'warning'} /> : null
             }
             accessibilityLabel={badge ? [pantryItem.name, subtitle, badge.accessibilityLabel].filter(Boolean).join(', ') : undefined}
-            onPress={() => router.push({ pathname: '/despensa/[id]', params: { id: pantryItem.id } })}
+            // O menu da despensa (Consumido / descartado, Acabou, Usei 1, o congelador, Editar), e não o formulário:
+            // o que vence se resolve com um toque.
+            onPress={() => onPantry(pantryItem)}
           />
         );
       }

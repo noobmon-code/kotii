@@ -20,6 +20,7 @@ import { budgetProgress } from '@/domain/budget';
 import { todayISO } from '@/domain/dates';
 import { billsDueSoon, monthRange, summarize } from '@/domain/finance';
 import { todayEntries } from '@/domain/familyEvents';
+import { groupPantry } from '@/domain/pantry';
 import type { FirstStepKey } from '@/domain/firstSteps';
 import { currentTimeHHMM, doseKey, dosesForDay } from '@/domain/medications';
 import { listExclusion, type PurchaseRecord } from '@/domain/recentPurchases';
@@ -45,6 +46,7 @@ import { useRefills } from '@/features/health/MedicationSections';
 import { useHealthOverview } from '@/features/health/useHealthOverview';
 import { InstallAppCard } from '@/features/InstallAppCard';
 import { MarketTripBanner } from '@/features/MarketTrip';
+import { usePantryActions } from '@/features/PantryActions';
 import { LongCycleGroup, marketItemOf, useLongCycleToday, useMarketAdd } from '@/features/LongCycle';
 import { InviteSheet, inviteOrigin } from '@/features/onboarding/InviteSheet';
 import { OnboardingContinuation } from '@/features/onboarding/OnboardingContinuation';
@@ -130,6 +132,8 @@ export default function TodayScreen() {
   const supplies = useSupplies();
   const openMarketList = useOpenMarketList();
   const [paying, setPaying] = useState<Bill | null>(null);
+  // A linha da despensa abre o menu da despensa só com aquela compra (a que vence): "Consumido / descartado" é dela.
+  const pantryActions = usePantryActions();
   // Itens de todas as listas abertas; os postos agora há pouco somem já no toque.
   const onLists = useMemo(() => (lists.data ?? []).flatMap((l) => l.items), [lists.data]);
   const restocked = useJustListed(lists.data ? onLists : undefined);
@@ -233,6 +237,7 @@ export default function TodayScreen() {
     storeNames: pendingReceipts.storeNames ?? {},
     billsAbove,
     onPay: setPaying,
+    onPantry: (item) => pantryActions.open(groupPantry([item])[0]),
   });
   const activeLists = (lists.data ?? []).filter((l) => l.pending > 0);
   // "Acho que acabou": do mercado, menos o que já está em alguma lista aberta.
@@ -425,6 +430,7 @@ export default function TodayScreen() {
       )}
 
       {paying ? <PayBillModal bill={paying} onClose={() => setPaying(null)} /> : null}
+      {pantryActions.element}
       {/* A casa que acabou de nascer pelo começo: a primeira lista, ou "Você entrou na casa!". */}
       <OnboardingContinuation />
       {household.data ? (
