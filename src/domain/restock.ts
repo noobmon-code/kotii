@@ -96,7 +96,12 @@ export function restockSuggestions(
   return restockFrom(ranOutItems(records, { now, listKind }), { exclude, limit });
 }
 
-/** "Costuma comprar a cada 7 dias · última há 9 dias" */
+/** "Costuma comprar a cada 7 dias": a linha curta da tela Hoje (decisão do dono, 2026-12-07: só o nome e isto). */
+export function restockEvery(item: Pick<RestockItem, 'everyDays'>): string {
+  return `Costuma comprar a cada ${item.everyDays} dias`;
+}
+
+/** "Costuma comprar a cada 7 dias · última há 9 dias" (a faixa da lista, no rótulo do leitor de tela). */
 export function describeRestock(item: Pick<RestockItem, 'everyDays' | 'daysSince'>): string {
-  return `Costuma comprar a cada ${item.everyDays} dias · última há ${item.daysSince} dias`;
+  return `${restockEvery(item)} · última há ${item.daysSince} dias`;
 }

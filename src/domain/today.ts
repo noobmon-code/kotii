@@ -2,8 +2,9 @@
 // data, como uma nota para revisar) e em que ordem; a conta da frase do topo e o "Tudo em dia"; o atalho "Lista de
 // mercado". Quem decide se uma coisa está atrasada, é de hoje ou vem depois são as funções de estado de cada assunto
 // (choreStatus, expiryStatus, documentStatus…): aqui só se traduz o estado de cada uma num lugar da tela, sem conta
-// de data nova. "Sugestões" ("Acho que acabou", o cardápio de hoje, as listas abertas) não passa por aqui: não é
-// pendência, não entra na conta nem segura o "Tudo em dia".
+// de data nova. "Sugestões" ("Acho que acabou", a validade da despensa, o cardápio de hoje) não é pendência: não
+// entra na conta nem segura o "Tudo em dia". A despensa vencida ou vencendo fica lá (decisão do dono, 2026-12-07:
+// "coloca os itens vencidos com as sugestões e não no agora"), com o seu teto e o seu "Ver todos" (todayPantry).
 
 import type {
   Appointment,
@@ -51,7 +52,6 @@ export type TodayKind =
   | 'chore'
   | 'bill'
   | 'budget'
-  | 'pantry'
   | 'supply'
   | 'document'
   | 'warranty'
@@ -61,7 +61,7 @@ export type TodayKind =
 
 /**
  * No mesmo nível de urgência, a ordem dos assuntos: o remédio e a saúde antes, depois o que tem hora marcada com
- * gente (compromissos), as tarefas e as contas, e por último o que é da despensa, dos papéis e das notas.
+ * gente (compromissos), as tarefas e as contas, e por último o gás e a água, os papéis e as notas.
  */
 export const TODAY_KIND_ORDER: readonly TodayKind[] = [
   'dose',
@@ -73,7 +73,6 @@ export const TODAY_KIND_ORDER: readonly TodayKind[] = [
   'chore',
   'bill',
   'budget',
-  'pantry',
   'supply',
   'document',
   'warranty',
@@ -87,10 +86,11 @@ export const TODAY_BLOCK_TITLES = { agora: 'Agora', emBreve: 'Em breve', sugesto
 /** Os grupos de "Sugestões", nesta ordem. */
 export const SUGGESTION_TITLES = {
   restock: 'Acho que acabou',
+  // A despensa vencida ou vencendo (todayPantry): usar logo, dar baixa ou pôr na lista. Sugestão, não pendência.
+  pantry: 'Validade da despensa',
   // Os prazos de troca (domain/longCycle): o que dura meses e precisa ser trocado. Sugestão, não pendência.
   longCycle: 'Hora de trocar',
   menu: 'Cardápio de hoje',
-  lists: 'Listas abertas',
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -106,13 +106,6 @@ export function chorePlacement(status: ChoreStatus): Placement | null {
   if (status.kind === 'atrasada') return LATE;
   if (status.kind === 'hoje') return TODAY;
   return null;
-}
-
-/** O item da despensa: vencido, vence hoje, ou vence logo (os outros não aparecem). */
-export function expiryPlacement(status: ExpiryStatus): Placement | null {
-  if (status.kind === 'vencido') return LATE;
-  if (status.kind !== 'vence_logo') return null;
-  return status.daysLeft <= 0 ? TODAY : soon(status.daysLeft);
 }
 
 /** Gás, água e ração: passou da data prevista, acaba hoje, ou está acabando (os outros não aparecem). */
@@ -205,7 +198,6 @@ export type TodayItem =
   | Item<'chore', { chore: Chore; status: ChoreStatus }>
   | Item<'bill', Bill>
   | Item<'budget', BudgetLine>
-  | Item<'pantry', { item: PantryItem; status: ExpiryStatus }>
   | Item<'supply', SupplyRow<Supply>>
   | Item<'document', { document: HomeDocument; status: DocumentStatus }>
   | Item<'warranty', { item: Equipment; status: WarrantyStatus }>
@@ -236,7 +228,6 @@ export interface TodayInput {
   /** As contas que vencem nos próximos dias (billsDueSoon). */
   bills: Bill[];
   budgets: BudgetLine[];
-  pantry: PantryItem[];
   supplies: Supply[];
   documents: HomeDocument[];
   equipment: Equipment[];
@@ -271,10 +262,6 @@ export function todayItems(input: TodayInput): TodayItem[] {
     }),
     ...input.bills.flatMap((bill) => one('bill', billPlacement(billStatus(bill.next_due_on, today)), bill)),
     ...input.budgets.flatMap((line) => one('budget', budgetPlacement(line.status), line)),
-    ...input.pantry.flatMap((item) => {
-      const status = expiryStatus(item.expires_on, today);
-      return one('pantry', expiryPlacement(status), { item, status });
-    }),
     ...suppliesNeedingAttention(input.supplies, today).flatMap((row) => one('supply', supplyPlacement(row.forecast), row)),
     ...documentsNeedingAttention(input.documents, today).flatMap((due) => one('document', documentPlacement(due.status), due)),
     ...input.equipment.flatMap((item) => {
@@ -295,50 +282,14 @@ export interface Placed {
   placement: Placement;
 }
 
-export interface TodayBlockContent<T> {
-  items: T[];
-  /** O assunto que passou do teto (só a despensa tem) e quantos ele tinha nos dois blocos: o "Ver todos" diz. */
-  cut: { kind: TodayKind; total: number }[];
-}
-
-/**
- * Quantos itens da despensa a tela Hoje mostra, somando os dois blocos ("Agora" primeiro); o resto fica no "Ver
- * todos" (depois de uma compra grande, seriam muitos, e a tela ficaria comprida, como era antes dos blocos).
- */
-export const PANTRY_SHOWN = 6;
-
-const LIMITS: Partial<Record<TodayKind, number>> = { pantry: PANTRY_SHOWN };
-
 const rank = (kind: TodayKind) => TODAY_KIND_ORDER.indexOf(kind);
-
-/**
- * O teto de cada assunto vale para os dois blocos juntos: "Agora" usa primeiro, "Em breve" fica com o que sobrar.
- * O "Ver todos" (com o total dos dois) vai no fim do bloco da última linha mostrada daquele assunto.
- */
-function limitBoth<T extends Placed>(agora: T[], emBreve: T[]): { agora: TodayBlockContent<T>; emBreve: TodayBlockContent<T> } {
-  const seen = new Map<TodayKind, number>();
-  const keep = (item: T) => {
-    const count = (seen.get(item.kind) ?? 0) + 1;
-    seen.set(item.kind, count);
-    const max = LIMITS[item.kind];
-    return max === undefined || count <= max;
-  };
-  const shown = { agora: agora.filter(keep), emBreve: emBreve.filter(keep) };
-  const cut = { agora: [] as TodayBlockContent<T>['cut'], emBreve: [] as TodayBlockContent<T>['cut'] };
-  for (const [kind, total] of seen) {
-    const max = LIMITS[kind];
-    if (max === undefined || total <= max) continue;
-    cut[shown.emBreve.some((item) => item.kind === kind) ? 'emBreve' : 'agora'].push({ kind, total });
-  }
-  return { agora: { items: shown.agora, cut: cut.agora }, emBreve: { items: shown.emBreve, cut: cut.emBreve } };
-}
 
 /**
  * Agora e Em breve, o mais urgente primeiro. Em "Agora", o atrasado antes do que é de hoje; em "Em breve", o mais
  * perto antes (o sem data por último). No mesmo nível, a ordem dos assuntos (TODAY_KIND_ORDER) e, dentro do
  * assunto, a ordem em que eles vieram (a de cada um: as doses pelo horário, os documentos pela data…).
  */
-export function arrangeToday<T extends Placed>(items: readonly T[]): { agora: TodayBlockContent<T>; emBreve: TodayBlockContent<T> } {
+export function arrangeToday<T extends Placed>(items: readonly T[]): { agora: T[]; emBreve: T[] } {
   const indexed = items.map((item, index) => ({ item, index }));
   const urgencyRank = (placement: Placement) => (placement.urgency === 'atrasado' ? 0 : 1);
   const daysOf = (placement: Placement) => (placement.urgency === 'breve' ? (placement.days ?? Infinity) : 0);
@@ -355,15 +306,41 @@ export function arrangeToday<T extends Placed>(items: readonly T[]): { agora: To
       // Infinity - Infinity é NaN: dois sem data empatam aqui.
       return (Number.isNaN(days) ? 0 : days) || rank(a.item.kind) - rank(b.item.kind) || a.index - b.index;
     });
-  return limitBoth(
-    agora.map(({ item }) => item),
-    emBreve.map(({ item }) => item),
-  );
+  return { agora: agora.map(({ item }) => item), emBreve: emBreve.map(({ item }) => item) };
 }
 
-/** O "Ver todos" do assunto cortado no bloco: "Ver todos da despensa (9)". */
-export function seeAllLabel(cut: { kind: TodayKind; total: number }): string {
-  return cut.kind === 'pantry' ? `Ver todos da despensa (${cut.total})` : `Ver todos (${cut.total})`;
+// ---------------------------------------------------------------------------
+// A validade da despensa (nas sugestões)
+
+/**
+ * Quantas compras da despensa a tela Hoje mostra nas sugestões; o resto fica no "Ver todos" (depois de uma compra
+ * grande seriam muitas, e a tela ficaria comprida).
+ */
+export const PANTRY_SHOWN = 3;
+
+export interface TodayPantry {
+  /** As compras mostradas, a que venceu antes primeiro. */
+  shown: { item: PantryItem; status: ExpiryStatus }[];
+  /** Quantas pedem atenção ao todo (também as do "Ver todos"). */
+  total: number;
+}
+
+/**
+ * A despensa da tela Hoje: o que venceu, vence hoje ou vence logo (o estado de expiryStatus; sem validade e o que
+ * ainda vai longe ficam de fora), a que venceu antes primeiro, até PANTRY_SHOWN.
+ */
+export function todayPantry(pantry: readonly PantryItem[], today: string): TodayPantry {
+  const due = pantry
+    .map((item) => ({ item, status: expiryStatus(item.expires_on, today) }))
+    .filter(({ status }) => status.kind === 'vencido' || status.kind === 'vence_logo')
+    // Todas têm data aqui; no empate, a ordem em que vieram (a busca ordena pelo nome).
+    .sort((a, b) => (a.item.expires_on ?? '').localeCompare(b.item.expires_on ?? ''));
+  return { shown: due.slice(0, PANTRY_SHOWN), total: due.length };
+}
+
+/** O "Ver todos" da despensa, só quando passou do teto: "Ver todos da despensa (9)". */
+export function pantrySeeAll(pantry: TodayPantry): string | null {
+  return pantry.total > pantry.shown.length ? `Ver todos da despensa (${pantry.total})` : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -394,8 +371,8 @@ export const ALL_CLEAR_TITLE = 'Tudo em dia';
 /** O cartão do "Tudo em dia": com Finanças desligada, nada de conta. */
 export function allClearMessage(finance: boolean): string {
   return finance
-    ? 'Nenhum remédio, consulta, tarefa, conta, validade ou documento pedindo atenção agora.'
-    : 'Nenhum remédio, consulta, tarefa, validade ou documento pedindo atenção agora.';
+    ? 'Nenhum remédio, consulta, tarefa, conta ou documento pedindo atenção agora.'
+    : 'Nenhum remédio, consulta, tarefa ou documento pedindo atenção agora.';
 }
 
 // ---------------------------------------------------------------------------

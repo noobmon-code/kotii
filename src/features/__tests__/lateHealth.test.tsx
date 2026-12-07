@@ -60,7 +60,6 @@ function TodayVaccines({ today }: { today: string }) {
     chores: [],
     bills: [],
     budgets: [],
-    pantry: [],
     supplies: [],
     documents: [],
     equipment: [],

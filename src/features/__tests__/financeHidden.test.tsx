@@ -214,7 +214,7 @@ describe('Hoje', () => {
     expect(texts).not.toContain('Luz');
     expect(texts).toContain('Tudo em dia');
     expect(texts).toContain('Tudo em dia por aqui.');
-    expect(texts).toContain('Nenhum remédio, consulta, tarefa, validade ou documento pedindo atenção agora.');
+    expect(texts).toContain('Nenhum remédio, consulta, tarefa ou documento pedindo atenção agora.');
   });
 
   it('desligada: puxar para atualizar também não pede nada a Finanças', async () => {
@@ -239,7 +239,7 @@ describe('Hoje', () => {
     jest.replaceProperty(FEATURES, 'finance', true);
     mockDb.tables.bills = [];
     await mount(<TodayScreen />);
-    expect(page()).toContain('Nenhum remédio, consulta, tarefa, conta, validade ou documento pedindo atenção agora.');
+    expect(page()).toContain('Nenhum remédio, consulta, tarefa, conta ou documento pedindo atenção agora.');
   });
 });
 

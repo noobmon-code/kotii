@@ -8,7 +8,6 @@ import { warrantyStatus } from '../equipment';
 import { billStatus } from '../finance';
 import { toTimestamp, vaccineStatus } from '../health';
 import type { RefillAlert } from '../medicationStock';
-import { expiryStatus } from '../pantry';
 import { supplyForecast } from '../supplies';
 import {
   allClearMessage,
@@ -20,16 +19,16 @@ import {
   documentPlacement,
   dosePlacement,
   eventPlacement,
-  expiryPlacement,
   marketListShortcut,
   nothingPending,
   PANTRY_SHOWN,
+  pantrySeeAll,
   refillPlacement,
-  seeAllLabel,
   supplyPlacement,
   TODAY_KIND_ORDER,
   todayAttention,
   todayItems,
+  todayPantry,
   todaySummary,
   vaccinePlacement,
   warrantyPlacement,
@@ -58,15 +57,6 @@ describe('o lugar de cada coisa, pelo estado que o assunto já calcula', () => {
     expect(chorePlacement(choreStatus(day(-3), today))).toEqual(LATE);
     expect(chorePlacement(choreStatus(today, today))).toEqual(TODAY);
     expect(chorePlacement(choreStatus(day(1), today))).toBeNull();
-  });
-
-  it('despensa: vencido em Agora, "vence hoje" também; "vence logo" em Em breve, pelos dias; o resto não entra', () => {
-    expect(expiryPlacement(expiryStatus(day(-2), today))).toEqual(LATE);
-    expect(expiryPlacement(expiryStatus(today, today))).toEqual(TODAY);
-    expect(expiryPlacement(expiryStatus(day(1), today))).toEqual(soon(1));
-    expect(expiryPlacement(expiryStatus(day(3), today))).toEqual(soon(3));
-    expect(expiryPlacement(expiryStatus(day(10), today))).toBeNull();
-    expect(expiryPlacement(expiryStatus(null, today))).toBeNull();
   });
 
   it('gás, água e ração: passou da data é atrasado, acaba hoje é de hoje, acabando vem logo; em dia não entra', () => {
@@ -142,7 +132,7 @@ describe('os dois blocos', () => {
 
   it('Agora: o atrasado antes do que é de hoje; no mesmo nível, os assuntos na ordem; dentro do assunto, a ordem de chegada', () => {
     const { agora, emBreve } = arrangeToday([
-      item('pantry', TODAY, 'leite vence hoje'),
+      item('supply', TODAY, 'gás acaba hoje'),
       item('chore', TODAY, 'lixo hoje'),
       item('dose', TODAY, 'remédio 20h'),
       item('chore', LATE, 'banheiro atrasado'),
@@ -150,63 +140,30 @@ describe('os dois blocos', () => {
       item('dose', LATE, 'remédio 9h'),
       item('document', LATE, 'RG vencido'),
     ]);
-    expect(names(agora.items)).toEqual(['remédio 8h', 'remédio 9h', 'banheiro atrasado', 'RG vencido', 'remédio 20h', 'lixo hoje', 'leite vence hoje']);
-    expect(emBreve.items).toEqual([]);
+    expect(names(agora)).toEqual(['remédio 8h', 'remédio 9h', 'banheiro atrasado', 'RG vencido', 'remédio 20h', 'lixo hoje', 'gás acaba hoje']);
+    expect(emBreve).toEqual([]);
   });
 
   it('Em breve: o mais perto antes, o sem data por último; no empate, a ordem dos assuntos (uma garantia do mês não passa à frente)', () => {
     const { agora, emBreve } = arrangeToday([
       item('receipt', soon(null), 'nota para revisar'),
       item('warranty', soon(28), 'garantia em 28 dias'),
-      item('pantry', soon(1), 'leite amanhã'),
+      item('supply', soon(1), 'água amanhã'),
       item('document', soon(10), 'CNH em 10 dias'),
       item('appointment', soon(1), 'consulta amanhã'),
       item('plan', soon(null), 'treino para revisar'),
       item('pendingReceipt', soon(null), 'nota da Sefaz'),
     ]);
-    expect(agora.items).toEqual([]);
-    expect(names(emBreve.items)).toEqual([
+    expect(agora).toEqual([]);
+    expect(names(emBreve)).toEqual([
       'consulta amanhã',
-      'leite amanhã',
+      'água amanhã',
       'CNH em 10 dias',
       'garantia em 28 dias',
       'nota da Sefaz',
       'nota para revisar',
       'treino para revisar',
     ]);
-  });
-
-  it('a despensa mostra até PANTRY_SHOWN nos dois blocos juntos, "Agora" primeiro, e o "Ver todos" conta os dois', () => {
-    const many = Array.from({ length: PANTRY_SHOWN + 3 }, (_, i) => item('pantry', LATE, `vencido ${i}`));
-    const { agora, emBreve } = arrangeToday([...many, item('chore', LATE, 'tarefa'), item('pantry', soon(2), 'vence logo')]);
-    expect(agora.items).toHaveLength(PANTRY_SHOWN + 1);
-    expect(names(agora.items)).toContain('tarefa');
-    expect(names(agora.items)).not.toContain(`vencido ${PANTRY_SHOWN}`);
-    // "Agora" usou as seis: o que vence logo fica no "Ver todos", no bloco da última linha mostrada.
-    expect(emBreve.items).toEqual([]);
-    expect(agora.cut).toEqual([{ kind: 'pantry', total: PANTRY_SHOWN + 4 }]);
-    expect(seeAllLabel(agora.cut[0])).toBe(`Ver todos da despensa (${PANTRY_SHOWN + 4})`);
-    expect(emBreve.cut).toEqual([]);
-  });
-
-  it('com poucos vencidos, "Em breve" fica com o resto das seis, e o "Ver todos" vai com ele', () => {
-    const late = Array.from({ length: 2 }, (_, i) => item('pantry', LATE, `vencido ${i}`));
-    const later = Array.from({ length: PANTRY_SHOWN }, (_, i) => item('pantry', soon(i + 1), `vence em ${i + 1}`));
-    const { agora, emBreve } = arrangeToday([...later, ...late, item('document', soon(3), 'CNH')]);
-    expect(names(agora.items)).toEqual(['vencido 0', 'vencido 1']);
-    expect(names(emBreve.items)).toEqual(['vence em 1', 'vence em 2', 'vence em 3', 'CNH', 'vence em 4']);
-    expect(agora.cut).toEqual([]);
-    expect(emBreve.cut).toEqual([{ kind: 'pantry', total: PANTRY_SHOWN + 2 }]);
-  });
-
-  it('até seis, nos dois blocos, nada de "Ver todos"', () => {
-    const { agora, emBreve } = arrangeToday([
-      ...Array.from({ length: 3 }, (_, i) => item('pantry', LATE, `vencido ${i}`)),
-      ...Array.from({ length: PANTRY_SHOWN - 3 }, (_, i) => item('pantry', soon(1), `amanhã ${i}`)),
-    ]);
-    expect(agora.items).toHaveLength(3);
-    expect(emBreve.items).toHaveLength(PANTRY_SHOWN - 3);
-    expect([...agora.cut, ...emBreve.cut]).toEqual([]);
   });
 
   it('cada assunto tem o seu lugar na ordem', () => {
@@ -220,7 +177,6 @@ describe('os dois blocos', () => {
       'chore',
       'bill',
       'budget',
-      'pantry',
       'supply',
       'document',
       'warranty',
@@ -258,8 +214,9 @@ describe('a frase do topo e o "Tudo em dia"', () => {
   });
 
   it('o cartão só fala de conta com Finanças ligada', () => {
-    expect(allClearMessage(false)).toBe('Nenhum remédio, consulta, tarefa, validade ou documento pedindo atenção agora.');
-    expect(allClearMessage(true)).toBe('Nenhum remédio, consulta, tarefa, conta, validade ou documento pedindo atenção agora.');
+    // A validade da despensa está nas sugestões, que não seguram o "Tudo em dia": o cartão não fala dela.
+    expect(allClearMessage(false)).toBe('Nenhum remédio, consulta, tarefa ou documento pedindo atenção agora.');
+    expect(allClearMessage(true)).toBe('Nenhum remédio, consulta, tarefa, conta ou documento pedindo atenção agora.');
   });
 });
 
@@ -278,7 +235,6 @@ describe('todayItems: as coisas da casa nos blocos', () => {
     chores: [],
     bills: [],
     budgets: [],
-    pantry: [],
     supplies: [],
     documents: [],
     equipment: [],
@@ -297,18 +253,6 @@ describe('todayItems: as coisas da casa nos blocos', () => {
     equipment_id: null,
     kid_id: null,
     points: 0,
-  });
-  const pantry = (id: string, expires_on: string | null): PantryItem => ({
-    id,
-    product_id: null,
-    name: id,
-    category: 'laticinios',
-    quantity: 1,
-    unit: 'un',
-    purchased_on: day(-5),
-    expires_on,
-    expiry_source: 'manual',
-    consumed_at: null,
   });
   const document = (id: string, expires_on: string): HomeDocument => ({
     id,
@@ -356,7 +300,6 @@ describe('todayItems: as coisas da casa nos blocos', () => {
       switch (i.kind) {
         case 'chore':
           return i.data.chore.id;
-        case 'pantry':
         case 'warranty':
           return i.data.item.id;
         case 'document':
@@ -372,14 +315,13 @@ describe('todayItems: as coisas da casa nos blocos', () => {
       }
     };
     const { agora, emBreve } = arrangeToday(items);
-    return { agora: agora.items.map((i) => `${i.kind}:${id(i)}`), emBreve: emBreve.items.map((i) => `${i.kind}:${id(i)}`) };
+    return { agora: agora.map((i) => `${i.kind}:${id(i)}`), emBreve: emBreve.map((i) => `${i.kind}:${id(i)}`) };
   };
 
   it('cada coisa no bloco do estado dela, e o que o estado deixa de fora não entra', () => {
     const items = todayItems({
       ...empty,
       chores: [chore('lixo', today), chore('banheiro', day(-2)), chore('janelas', day(1))],
-      pantry: [pantry('iogurte', day(-1)), pantry('leite', day(1)), pantry('arroz', day(60)), pantry('sal', null)],
       documents: [document('cnh', day(12)), document('rg', day(300))],
       equipment: [appliance('geladeira', day(20)), appliance('fogão', day(400))],
       supplies: [gas],
@@ -391,15 +333,14 @@ describe('todayItems: as coisas da casa nos blocos', () => {
       agora: [
         'appointment:cardiologista',
         'chore:banheiro',
-        'pantry:iogurte',
         'supply:gas',
         'appointment:pediatra',
         'chore:lixo',
       ],
-      emBreve: ['appointment:dentista', 'pantry:leite', 'document:cnh', 'warranty:geladeira', 'receipt:nota1'],
+      emBreve: ['appointment:dentista', 'document:cnh', 'warranty:geladeira', 'receipt:nota1'],
     });
     // A conta do topo é a mesma das linhas (nenhum compromisso aqui).
-    expect(todayAttention(items)).toBe(11);
+    expect(todayAttention(items)).toBe(9);
   });
 
   it('o treino já feito hoje sai; o de hoje por fazer é de hoje', () => {
@@ -411,9 +352,51 @@ describe('todayItems: as coisas da casa nos blocos', () => {
   });
 
   it('sem nada pedindo atenção, nada nos blocos', () => {
-    const items = todayItems({ ...empty, chores: [chore('janelas', day(3))], pantry: [pantry('arroz', day(60))] });
+    const items = todayItems({ ...empty, chores: [chore('janelas', day(3))] });
     expect(items).toEqual([]);
     expect(todayAttention(items)).toBe(0);
+  });
+});
+
+describe('todayPantry: a validade da despensa, nas sugestões', () => {
+  const pantry = (id: string, expires_on: string | null): PantryItem => ({
+    id,
+    product_id: null,
+    name: id,
+    category: 'laticinios',
+    quantity: 1,
+    unit: 'un',
+    purchased_on: day(-5),
+    expires_on,
+    expiry_source: 'manual',
+    consumed_at: null,
+  });
+  const ids = (due: ReturnType<typeof todayPantry>) => due.shown.map((d) => d.item.id);
+
+  it('o que venceu, vence hoje ou vence logo, a que venceu antes primeiro; sem validade e o que vai longe ficam de fora', () => {
+    const due = todayPantry(
+      [pantry('leite', day(1)), pantry('arroz', day(60)), pantry('iogurte', day(-1)), pantry('sal', null), pantry('queijo', today)],
+      today,
+    );
+    expect(ids(due)).toEqual(['iogurte', 'queijo', 'leite']);
+    expect(due.shown.map((d) => d.status.kind)).toEqual(['vencido', 'vence_logo', 'vence_logo']);
+    expect(due.total).toBe(3);
+    expect(pantrySeeAll(due)).toBeNull();
+  });
+
+  it(`mostra até ${PANTRY_SHOWN}; o "Ver todos" conta todas`, () => {
+    const many = Array.from({ length: PANTRY_SHOWN + 2 }, (_, i) => pantry(`vencido ${i}`, day(-1 - i)));
+    const due = todayPantry(many, today);
+    expect(due.shown).toHaveLength(PANTRY_SHOWN);
+    // A que venceu há mais tempo primeiro.
+    expect(ids(due)[0]).toBe(`vencido ${PANTRY_SHOWN + 1}`);
+    expect(due.total).toBe(PANTRY_SHOWN + 2);
+    expect(pantrySeeAll(due)).toBe(`Ver todos da despensa (${PANTRY_SHOWN + 2})`);
+  });
+
+  it('nada vencendo: nada', () => {
+    const due = todayPantry([pantry('arroz', day(60)), pantry('sal', null)], today);
+    expect(due).toEqual({ shown: [], total: 0 });
   });
 });
 

@@ -260,6 +260,8 @@ const rawText = (node: ReactTestInstance | string): string => (typeof node === '
 const page = () => renderer!.root.findAllByType(RNText).map(rawText);
 const section = (title: string) => renderer!.root.findAllByType(Section).find((s) => s.props.title === title);
 const rowsOf = (title: string) => section(title)?.findAllByType(ListRow).map((row) => row.props.title as string) ?? [];
+const suggestionGroup = (title: string) => renderer!.root.findAllByType(SuggestionGroup).find((g) => g.props.title === title);
+const groupRows = (title: string) => suggestionGroup(title)?.findAllByType(ListRow).map((row) => row.props.title as string) ?? [];
 
 async function mount() {
   await act(async () => {
@@ -457,11 +459,10 @@ describe('os blocos por urgência', () => {
     await mount();
 
     expect(rowsOf(TODAY_BLOCK_TITLES.agora)).toEqual([
-      // Atrasado: o remédio e a saúde antes, depois a tarefa, a despensa e o gás.
+      // Atrasado: o remédio e a saúde antes, depois a tarefa e o gás.
       '08:00 · Losartana',
       'Febre amarela',
       'Lavar o banheiro',
-      'Iogurte',
       'Gás',
       // De hoje.
       '20:00 · Losartana',
@@ -470,9 +471,10 @@ describe('os blocos por urgência', () => {
       'Tirar o lixo',
     ]);
     // Em breve: amanhã antes; a garantia do fim do mês depois do documento; a nota, sem data, por último.
-    expect(rowsOf(TODAY_BLOCK_TITLES.emBreve)).toEqual(['Aniversário de Leo', 'Leite', 'CNH', 'Geladeira', 'Mercado Bom']);
-    // 14 linhas, menos os dois aniversários.
-    expect(page()).toContain('12 coisas pedem sua atenção.');
+    expect(rowsOf(TODAY_BLOCK_TITLES.emBreve)).toEqual(['Aniversário de Leo', 'CNH', 'Geladeira', 'Mercado Bom']);
+    // 12 linhas, menos os dois aniversários. A despensa vencida ou vencendo fica nas sugestões e não conta.
+    expect(page()).toContain('10 coisas pedem sua atenção.');
+    expect(groupRows(SUGGESTION_TITLES.pantry)).toEqual(['Iogurte', 'Leite']);
     expect(page()).not.toContain(ALL_CLEAR_TITLE);
     // A tarefa de amanhã, o arroz, o RG: fora.
     expect(page()).not.toContain('Limpar as janelas');
@@ -493,15 +495,12 @@ describe('os blocos por urgência', () => {
     expect(router.push).toHaveBeenCalledWith({ pathname: '/tarefa/[id]', params: { id: 'Tirar o lixo' } });
   });
 
-  it('a validade estimada da despensa é neutra, com "~"; a certa, vermelha ou laranja; o congelador e o descongelado dizem onde estão, e a conta é a mesma', async () => {
+  it('a validade estimada da despensa é neutra, com "~"; a certa, vermelha ou laranja; o congelador e o descongelado dizem onde estão; nada disso é pendência', async () => {
     settledHouse();
     mockData.pantry = [
       { ...pantry('Iogurte', '2026-11-11'), expiry_source: 'categoria' },
       pantry('Leite', '2026-11-11'),
       { ...pantry('Queijo', '2026-11-09'), expiry_source: 'produto' },
-      { ...pantry('Pão', '2026-11-09'), expiry_source: null },
-      { ...pantry('Frango', '2026-11-12'), expiry_source: 'congelado', frozen_on: '2026-08-14', thawed_on: null, freeze_kind: 'frango' },
-      { ...pantry('Peixe', '2026-11-08'), expiry_source: 'descongelado', frozen_on: '2026-10-01', thawed_on: '2026-11-07', freeze_kind: 'peixe' },
     ];
     await mount();
     const row = (title: string) => renderer!.root.findAllByType(ListRow).find((entry) => entry.props.title === title)!;
@@ -511,14 +510,27 @@ describe('os blocos por urgência', () => {
     expect(badge('Leite')).toEqual({ label: 'Vence amanhã', tone: 'warning' });
     expect(row('Leite').props.accessibilityLabel).toBe('Leite, Validade: vence amanhã');
     expect(badge('Queijo')).toEqual({ label: 'Venceu há 1 dia', tone: 'danger' });
+    // Nas sugestões: não conta nem segura o "Tudo em dia" (decisão do dono), e os blocos ficam sem ela.
+    expect(page()).toContain('Tudo em dia por aqui.');
+    expect(page()).toContain(ALL_CLEAR_TITLE);
+    expect(section(TODAY_BLOCK_TITLES.agora)).toBeUndefined();
+    expect(section(TODAY_BLOCK_TITLES.emBreve)).toBeUndefined();
+
+    await act(async () => renderer!.unmount());
+    mockData.pantry = [
+      { ...pantry('Pão', '2026-11-09'), expiry_source: null },
+      { ...pantry('Frango', '2026-11-12'), expiry_source: 'congelado', frozen_on: '2026-08-14', thawed_on: null, freeze_kind: 'frango' },
+      { ...pantry('Peixe', '2026-11-08'), expiry_source: 'descongelado', frozen_on: '2026-10-01', thawed_on: '2026-11-07', freeze_kind: 'peixe' },
+    ];
+    await mount();
     expect(badge('Pão')).toEqual({ label: 'Venceu há 1 dia', tone: 'danger' });
     expect(badge('Frango')).toEqual({ label: '~ vence em 2 dias', tone: 'neutral' });
     expect(row('Frango').props.subtitle).toBe('No congelador');
     expect(row('Frango').props.accessibilityLabel).toBe('Frango, No congelador, Validade estimada: vence em 2 dias');
     expect(row('Peixe').props.subtitle).toBe('Descongelado em 7 nov');
     expect(badge('Peixe')).toEqual({ label: '~ venceu há 2 dias', tone: 'neutral' });
-    // O lugar e a conta não mudam: a estimada e a do congelador pedem atenção como antes.
-    expect(page()).toContain('6 coisas pedem sua atenção.');
+    // A que venceu antes primeiro.
+    expect(groupRows(SUGGESTION_TITLES.pantry)).toEqual(['Peixe', 'Pão', 'Frango']);
   });
 
   it('tocar na despensa abre o menu da despensa só com aquela compra: "Consumido / descartado" dá baixa nela, "Acabou" põe na lista', async () => {
@@ -532,7 +544,7 @@ describe('os blocos por urgência', () => {
     mockConsume.mockClear();
     mockAddToPantryList.mockClear();
     await mount();
-    expect(rowsOf(TODAY_BLOCK_TITLES.agora)).toEqual(['Queijo']);
+    expect(groupRows(SUGGESTION_TITLES.pantry)).toEqual(['Queijo']);
     const sheet = () => renderer!.root.findAllByType(ActionSheet).find((a) => a.props.visible);
     const labels = () => (sheet()!.props.actions as { label: string }[]).map((a) => a.label);
     const press = async (label: string) => {
@@ -545,7 +557,7 @@ describe('os blocos por urgência', () => {
       });
     };
     const open = async () => {
-      const row = section(TODAY_BLOCK_TITLES.agora)!.findAllByType(ListRow).find((r) => r.props.title === 'Queijo')!;
+      const row = suggestionGroup(SUGGESTION_TITLES.pantry)!.findAllByType(ListRow).find((r) => r.props.title === 'Queijo')!;
       await act(async () => row.props.onPress());
     };
 
@@ -574,19 +586,7 @@ describe('os blocos por urgência', () => {
     expect(router.push).toHaveBeenCalledWith({ pathname: '/despensa/[id]', params: { id: 'queijo-velho' } });
   });
 
-  it('a despensa mostra até seis nos dois blocos juntos, e o "Ver todos" leva a Compras → Despensa', async () => {
-    settledHouse();
-    mockData.pantry = Array.from({ length: PANTRY_SHOWN + 2 }, (_, i) => pantry(`Vencido ${i + 1}`, '2026-11-05'));
-    await mount();
-    expect(rowsOf(TODAY_BLOCK_TITLES.agora)).toHaveLength(PANTRY_SHOWN);
-    const seeAll = section(TODAY_BLOCK_TITLES.agora)!.findAllByType(Button).find((b) => b.props.title === `Ver todos da despensa (${PANTRY_SHOWN + 2})`)!;
-    await act(async () => seeAll.props.onPress());
-    expect(router.push).toHaveBeenCalledWith({ pathname: '/compras', params: { aba: 'despensa' } });
-    // O que ficou no "Ver todos" também conta.
-    expect(page()).toContain(`${PANTRY_SHOWN + 2} coisas pedem sua atenção.`);
-  });
-
-  it('vencidos e perto de vencer dividem as seis, "Agora" primeiro; o "Ver todos" conta todos e fica no bloco da última linha', async () => {
+  it(`a despensa mostra até ${PANTRY_SHOWN} nas sugestões, vencidos e perto de vencer juntos, e o "Ver todos" leva a Compras → Despensa`, async () => {
     settledHouse();
     mockData.pantry = [
       pantry('Iogurte', '2026-11-08'),
@@ -594,12 +594,13 @@ describe('os blocos por urgência', () => {
       ...Array.from({ length: 5 }, (_, i) => pantry(`Leite ${i + 1}`, '2026-11-12')),
     ];
     await mount();
-    expect(rowsOf(TODAY_BLOCK_TITLES.agora)).toEqual(['Iogurte', 'Queijo']);
-    expect(rowsOf(TODAY_BLOCK_TITLES.emBreve)).toEqual(['Leite 1', 'Leite 2', 'Leite 3', 'Leite 4']);
-    const seeAllIn = (title: string) => section(title)!.findAllByType(Button).map((b) => b.props.title as string);
-    expect(seeAllIn(TODAY_BLOCK_TITLES.agora)).toEqual([]);
-    expect(seeAllIn(TODAY_BLOCK_TITLES.emBreve)).toEqual(['Ver todos da despensa (7)']);
-    expect(page()).toContain('7 coisas pedem sua atenção.');
+    expect(groupRows(SUGGESTION_TITLES.pantry)).toEqual(['Iogurte', 'Queijo', 'Leite 1']);
+    const seeAll = suggestionGroup(SUGGESTION_TITLES.pantry)!.findAllByType(Button).map((b) => b.props);
+    expect(seeAll.map((b) => b.title)).toEqual(['Ver todos da despensa (7)']);
+    await act(async () => seeAll[0].onPress());
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/compras', params: { aba: 'despensa' } });
+    // Não é pendência: nem as que ficaram no "Ver todos" contam.
+    expect(page()).toContain('Tudo em dia por aqui.');
   });
 
   it('só compromissos: aparecem em "Agora", mas a casa está em dia', async () => {
@@ -611,7 +612,7 @@ describe('os blocos por urgência', () => {
     expect(page()).toContain(ALL_CLEAR_TITLE);
   });
 
-  it('"Sugestões" (cardápio, listas abertas) não conta nem segura o "Tudo em dia"', async () => {
+  it('"Sugestões" (o cardápio) não conta nem segura o "Tudo em dia"; as listas abertas não aparecem (decisão do dono)', async () => {
     settledHouse();
     mockData.lists = [list('Mercado', 3), list('Vazia', 0)];
     mockData.menu = [{ id: 'm1', day: TODAY, meal: 'almoco', dish: 'Feijoada' }];
@@ -619,10 +620,10 @@ describe('os blocos por urgência', () => {
     expect(page()).toContain('Tudo em dia por aqui.');
     expect(page()).toContain(ALL_CLEAR_TITLE);
     const suggestions = section(TODAY_BLOCK_TITLES.sugestoes)!;
-    expect(suggestions.findAllByType(ListRow).map((row) => row.props.title)).toEqual(['Feijoada', 'Mercado']);
+    expect(suggestions.findAllByType(ListRow).map((row) => row.props.title)).toEqual(['Feijoada']);
     expect(rawText(suggestions)).toContain('Cardápio de hoje');
-    expect(rawText(suggestions)).toContain('Listas abertas');
-    expect(rawText(suggestions)).toContain('3 itens pendentes');
+    expect(rawText(suggestions)).not.toContain('Listas abertas');
+    expect(rawText(suggestions)).not.toContain('itens pendentes');
     expect(section(TODAY_BLOCK_TITLES.agora)).toBeUndefined();
     expect(section(TODAY_BLOCK_TITLES.emBreve)).toBeUndefined();
   });
@@ -652,7 +653,8 @@ describe('os blocos por urgência', () => {
     const suggestions = section(TODAY_BLOCK_TITLES.sugestoes)!;
     expect(rawText(suggestions)).toContain('Acho que acabou');
     const cafe = suggestions.findAllByType(ListRow).find((row) => row.props.title === 'Café')!;
-    expect(cafe.props.subtitle).toBe('Costuma comprar a cada 10 dias · última há 12 dias');
+    // Só o nome e o costume (decisão do dono): o "última há…" saiu da linha.
+    expect(cafe.props.subtitle).toBe('Costuma comprar a cada 10 dias');
     expect(suggestions.findAllByType(ListRow).map((row) => row.props.title)).toEqual(['Café']);
 
     // Um item: vai para a lista de mercado aberta mais recente (ou uma nova), e a tela fica.
@@ -939,6 +941,8 @@ describe('os primeiros passos', () => {
 
   it('com coisas para fazer, os primeiros passos vêm depois de "Agora" e "Em breve", e antes das sugestões', async () => {
     mockData.chores = [chore('Tirar o lixo', TODAY)];
+    mockData.documents = [document('CNH', '2026-11-22')];
+    // A despensa que vence fica nas sugestões.
     mockData.pantry = [pantry('Leite', '2026-11-11')];
     mockData.lists = [list('Mercado', 2)];
     await mount();
@@ -1001,9 +1005,11 @@ describe('"Hora de trocar" (prazos de troca)', () => {
       bought('Café', '2026-10-29', 'cafe_cha'),
     ];
     mockData.menu = [{ id: 'm1', day: TODAY, meal: 'almoco', dish: 'Feijoada' }];
+    mockData.pantry = [pantry('Iogurte', '2026-11-09')];
     await mount();
     const titles = section(TODAY_BLOCK_TITLES.sugestoes)!.findAllByType(SuggestionGroup).map((g) => g.props.title);
-    expect(titles).toEqual([SUGGESTION_TITLES.restock, SUGGESTION_TITLES.longCycle, SUGGESTION_TITLES.menu]);
+    // A validade da despensa vem logo depois de "Acho que acabou".
+    expect(titles).toEqual([SUGGESTION_TITLES.restock, SUGGESTION_TITLES.pantry, SUGGESTION_TITLES.longCycle, SUGGESTION_TITLES.menu]);
   });
 
   it('o círculo e o toque na linha põem na lista de mercado pelo servidor, com a chave do item', async () => {
