@@ -122,6 +122,7 @@ jest.mock('@/features/health/useHealthOverview', () => ({
 }));
 jest.mock('@/features/InstallAppCard', () => ({ InstallAppCard: () => null }));
 jest.mock('@/features/MarketTrip', () => ({ MarketTripBanner: () => null }));
+jest.mock('@/features/PantryActions', () => ({ usePantryActions: () => ({ open: jest.fn(), element: null }) }));
 jest.mock('@/features/PendingReceiptCard', () => ({ pendingReceiptListRow: () => null }));
 jest.mock('@/features/RecentPurchases', () => ({
   useJustListed: () => ({ pending: new Set<string>(), add: jest.fn(), drop: jest.fn() }),
@@ -213,7 +214,7 @@ describe('Hoje', () => {
     expect(texts).not.toContain('Luz');
     expect(texts).toContain('Tudo em dia');
     expect(texts).toContain('Tudo em dia por aqui.');
-    expect(texts).toContain('Nenhum remédio, consulta, tarefa, validade ou documento pedindo atenção agora.');
+    expect(texts).toContain('Nenhum remédio, consulta, tarefa ou documento pedindo atenção agora.');
   });
 
   it('desligada: puxar para atualizar também não pede nada a Finanças', async () => {
@@ -238,7 +239,7 @@ describe('Hoje', () => {
     jest.replaceProperty(FEATURES, 'finance', true);
     mockDb.tables.bills = [];
     await mount(<TodayScreen />);
-    expect(page()).toContain('Nenhum remédio, consulta, tarefa, conta, validade ou documento pedindo atenção agora.');
+    expect(page()).toContain('Nenhum remédio, consulta, tarefa, conta ou documento pedindo atenção agora.');
   });
 });
 

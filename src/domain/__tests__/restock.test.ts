@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 
 import { fitsList, listExclusion, type PurchaseRecord } from '../recentPurchases';
-import { describeRestock, ranOutItems, restockFrom, restockSuggestions } from '../restock';
+import { describeRestock, ranOutItems, restockEvery, restockFrom, restockSuggestions } from '../restock';
 
 const NOW = new Date('2026-09-27T15:00:00-03:00');
 
@@ -87,6 +87,8 @@ describe('restockSuggestions', () => {
 
   it('descreve o palpite', () => {
     expect(describeRestock({ everyDays: 7, daysSince: 9 })).toBe('Costuma comprar a cada 7 dias · última há 9 dias');
+    // A linha da tela Hoje: só o costume.
+    expect(restockEvery({ everyDays: 7 })).toBe('Costuma comprar a cada 7 dias');
   });
 });
 

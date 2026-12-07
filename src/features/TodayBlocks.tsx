@@ -14,8 +14,8 @@ import { doseKey } from '@/domain/medications';
 import { MEALS, type MenuItem } from '@/domain/menu';
 import { FROZEN_ROW_SUBTITLE, thawedRowSubtitle } from '@/domain/freezer';
 import { expiryBadge, isEstimatedExpiry, isFrozen } from '@/domain/pantry';
-import { describeRestock, type RestockItem } from '@/domain/restock';
-import { seeAllLabel, SUGGESTION_TITLES, TODAY_BLOCK_TITLES, type TodayBlockContent, type TodayItem } from '@/domain/today';
+import { restockEvery, type RestockItem } from '@/domain/restock';
+import { pantrySeeAll, SUGGESTION_TITLES, TODAY_BLOCK_TITLES, type TodayItem, type TodayPantry } from '@/domain/today';
 import { announceCompletion } from '@/features/ChoresPanel';
 import { BillRow } from '@/features/finance/BillsPanel';
 import { useHealthRows } from '@/features/health/HealthTodaySections';
@@ -24,7 +24,7 @@ import type { useHealthOverview } from '@/features/health/useHealthOverview';
 import { pendingReceiptListRow } from '@/features/PendingReceiptCard';
 import { useSupplyTodayRows } from '@/features/SuppliesSection';
 import { errorMessage } from '@/lib/supabase';
-import type { Bill, Equipment, ListKind, Member } from '@/lib/types';
+import type { Bill, Equipment, Member, PantryItem } from '@/lib/types';
 import { notify } from '@/ui/dialogs';
 import { IconArt } from '@/ui/iconArt';
 import {
@@ -164,30 +164,6 @@ export function useTodayRow(context: TodayRowContext): (item: TodayItem) => Reac
           />
         );
       }
-      case 'pantry': {
-        const { item: pantryItem, status } = item.data;
-        // A validade estimada (pela categoria, pelo congelador, depois de descongelar) é neutra, com "~"; o lugar e a
-        // contagem no Hoje não mudam.
-        const badge = expiryBadge(status, isEstimatedExpiry(pantryItem.expiry_source));
-        const subtitle = isFrozen(pantryItem)
-          ? FROZEN_ROW_SUBTITLE
-          : pantryItem.thawed_on
-            ? thawedRowSubtitle(pantryItem.thawed_on, today)
-            : undefined;
-        return (
-          <ListRow
-            key={pantryItem.id}
-            left={<CategoryIcon category={pantryItem.category} name={pantryItem.name} />}
-            title={pantryItem.name}
-            subtitle={subtitle}
-            right={
-              badge ? <Badge label={badge.label} tone={badge.estimated ? 'neutral' : status.kind === 'vencido' ? 'danger' : 'warning'} /> : null
-            }
-            accessibilityLabel={badge ? [pantryItem.name, subtitle, badge.accessibilityLabel].filter(Boolean).join(', ') : undefined}
-            onPress={() => router.push({ pathname: '/despensa/[id]', params: { id: pantryItem.id } })}
-          />
-        );
-      }
       case 'supply':
         return supplyRow(item.data);
       case 'document': {
@@ -239,34 +215,33 @@ export function useTodayRow(context: TodayRowContext): (item: TodayItem) => Reac
   };
 }
 
-/**
- * Um bloco de pendências ("Agora", "Em breve"): as linhas num cartão só, o mais urgente primeiro, e o "Ver todos" do
- * que passou do teto (a despensa). Sem nada, o bloco não aparece.
- */
-export function TodayBlock({
-  title,
-  block,
-  row,
-}: {
-  title: string;
-  block: TodayBlockContent<TodayItem>;
-  row: (item: TodayItem) => ReactElement;
-}) {
-  if (!block.items.length) return null;
+/** Um bloco de pendências ("Agora", "Em breve"): as linhas num cartão só, o mais urgente primeiro. Sem nada, não aparece. */
+export function TodayBlock({ title, items, row }: { title: string; items: TodayItem[]; row: (item: TodayItem) => ReactElement }) {
+  if (!items.length) return null;
   return (
     <Section title={title}>
-      <ListCard>
-        {block.items.map(row)}
-        {block.cut.map((cut) => (
-          <Button
-            key={`ver-todos:${cut.kind}`}
-            title={seeAllLabel(cut)}
-            variant="ghost"
-            onPress={() => router.push({ pathname: '/compras', params: { aba: 'despensa' } })}
-          />
-        ))}
-      </ListCard>
+      <ListCard>{items.map(row)}</ListCard>
     </Section>
+  );
+}
+
+/**
+ * Uma compra da despensa vencida ou vencendo. A validade estimada (pela categoria, pelo congelador, depois de
+ * descongelar) é neutra, com "~". O toque abre o menu da despensa só com essa compra (Consumido / descartado, Acabou,
+ * Usei 1, o congelador, Editar), e não o formulário: o que vence se resolve com um toque.
+ */
+function PantryRow({ item, status, today, onPress }: TodayPantry['shown'][number] & { today: string; onPress: () => void }) {
+  const badge = expiryBadge(status, isEstimatedExpiry(item.expiry_source));
+  const subtitle = isFrozen(item) ? FROZEN_ROW_SUBTITLE : item.thawed_on ? thawedRowSubtitle(item.thawed_on, today) : undefined;
+  return (
+    <ListRow
+      left={<CategoryIcon category={item.category} name={item.name} />}
+      title={item.name}
+      subtitle={subtitle}
+      right={badge ? <Badge label={badge.label} tone={badge.estimated ? 'neutral' : status.kind === 'vencido' ? 'danger' : 'warning'} /> : null}
+      accessibilityLabel={badge ? [item.name, subtitle, badge.accessibilityLabel].filter(Boolean).join(', ') : undefined}
+      onPress={onPress}
+    />
   );
 }
 
@@ -286,33 +261,41 @@ export function SuggestionGroup({ title, action, children }: { title: string; ac
 }
 
 /**
- * "Sugestões": o que acabou pelas contas do app ("Acho que acabou", com "Pôr na lista"), o que está na hora de trocar
- * (`longCycle`, o grupo dos prazos de troca, features/LongCycle), o cardápio de hoje e as listas abertas com algo para
- * comprar. Não são pendências: não entram na conta do topo nem seguram o "Tudo em dia".
+ * "Sugestões": o que acabou pelas contas do app ("Acho que acabou", com "Pôr na lista", cada linha só com o nome e o
+ * "Costuma comprar a cada…"), a despensa vencida ou vencendo (até PANTRY_SHOWN, e o "Ver todos" para Compras →
+ * Despensa), o que está na hora de trocar (`longCycle`, o grupo dos prazos de troca, features/LongCycle) e o cardápio
+ * de hoje. Não são pendências: não entram na conta do topo nem seguram o "Tudo em dia".
  */
 export function TodaySuggestions({
+  today,
   restock,
   adding,
   onRestock,
+  pantry,
+  onPantry,
   longCycle,
   menu,
-  lists,
 }: {
+  today: string;
   restock: RestockItem[];
   /** Uma inclusão por vez: os botões ficam desativados enquanto isso. */
   adding: boolean;
   /** Põe na lista de mercado; `open` abre a lista depois ("Pôr tudo na lista"). */
   onRestock: (items: RestockItem[], open: boolean) => void;
+  /** A despensa vencida ou vencendo (domain/today, todayPantry). */
+  pantry: TodayPantry;
+  /** O toque numa compra da despensa: abre o menu dela (o da despensa, só com essa compra). */
+  onPantry: (item: PantryItem) => void;
   /** "Hora de trocar": só quando tem uma linha ou um aviso para mostrar. */
   longCycle?: ReactNode;
   menu: MenuItem[];
-  lists: { id: string; name: string; kind: ListKind; pending: number }[];
 }) {
   const meals = MEALS.flatMap(({ key, label }) => {
     const item = menu.find((i) => i.meal === key);
     return item ? [{ key, label, dish: item.dish }] : [];
   });
-  if (!restock.length && !longCycle && !meals.length && !lists.length) return null;
+  const seeAll = pantrySeeAll(pantry);
+  if (!restock.length && !pantry.shown.length && !longCycle && !meals.length) return null;
   return (
     <Section title={TODAY_BLOCK_TITLES.sugestoes}>
       <View style={styles.groups}>
@@ -326,11 +309,24 @@ export function TodaySuggestions({
                   key={item.name}
                   left={<CategoryIcon category={item.category} name={item.name} />}
                   title={item.name}
-                  subtitle={describeRestock(item)}
+                  subtitle={restockEvery(item)}
                   right={<AddCircle label={`Pôr ${item.name} na lista`} disabled={adding} onPress={() => onRestock([item], false)} />}
                   onPress={adding ? undefined : () => onRestock([item], false)}
                 />
               ))}
+            </ListCard>
+          </SuggestionGroup>
+        ) : null}
+
+        {pantry.shown.length ? (
+          <SuggestionGroup title={SUGGESTION_TITLES.pantry}>
+            <ListCard>
+              {pantry.shown.map((due) => (
+                <PantryRow key={due.item.id} {...due} today={today} onPress={() => onPantry(due.item)} />
+              ))}
+              {seeAll ? (
+                <Button title={seeAll} variant="ghost" onPress={() => router.push({ pathname: '/compras', params: { aba: 'despensa' } })} />
+              ) : null}
             </ListCard>
           </SuggestionGroup>
         ) : null}
@@ -347,22 +343,6 @@ export function TodaySuggestions({
                   title={meal.dish}
                   subtitle={meal.label}
                   onPress={() => router.push('/cardapio')}
-                />
-              ))}
-            </ListCard>
-          </SuggestionGroup>
-        ) : null}
-
-        {lists.length ? (
-          <SuggestionGroup title={SUGGESTION_TITLES.lists}>
-            <ListCard>
-              {lists.map((l) => (
-                <ListRow
-                  key={l.id}
-                  left={<IconBadge icon={l.kind === 'farmacia' ? 'pill' : 'cart-outline'} tone="primary" />}
-                  title={l.name}
-                  subtitle={`${l.pending} ${l.pending === 1 ? 'item pendente' : 'itens pendentes'}`}
-                  onPress={() => router.push({ pathname: '/lista/[id]', params: { id: l.id } })}
                 />
               ))}
             </ListCard>

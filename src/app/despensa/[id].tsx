@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { useFreezer, useThawPantryItems } from '@/data/freezer';
-import { usePantryItem, useSavePantryItem } from '@/data/home';
+import { useConsumePantryItems, usePantryItem, useSavePantryItem } from '@/data/home';
 import { CATEGORIES, getCategory } from '@/domain/categories';
 import { deviceDayError, formatBRDate, parseBRDate, todayISO } from '@/domain/dates';
 import {
@@ -34,7 +34,7 @@ import {
   type FreezeKind,
 } from '@/domain/freezer';
 import { parseDecimal } from '@/domain/money';
-import { estimateExpiry, PANTRY_CHANGED_TITLE } from '@/domain/pantry';
+import { estimateExpiry, PANTRY_CHANGED_TITLE, PANTRY_CONSUMED_ACTION } from '@/domain/pantry';
 import { guessCategory } from '@/domain/search';
 import { closeWindow } from '@/lib/navigation';
 import { errorMessage } from '@/lib/supabase';
@@ -72,6 +72,7 @@ function PantryForm({ item }: { item?: PantryItem }) {
   const today = todayISO();
   const save = useSavePantryItem();
   const thaw = useThawPantryItems();
+  const consume = useConsumePantryItems();
   const freezer = useFreezer();
   const [name, setName] = useState(item?.name ?? '');
   const [category, setCategory] = useState<string | null>(item?.category ?? null);
@@ -244,6 +245,20 @@ function PantryForm({ item }: { item?: PantryItem }) {
 
   const preview = inFreezer && item ? thawPreviewText([item], today) : null;
 
+  /**
+   * "Consumido / descartado": esta compra sai da despensa (a mesma baixa do menu da despensa), também a vencida
+   * aberta pelo Hoje. Nada do que foi digitado aqui importa mais, então não pergunta.
+   */
+  async function consumeNow() {
+    if (!item) return;
+    try {
+      await consume.mutateAsync([item.id]);
+      closeWindow('despensa/[id]');
+    } catch (err) {
+      notify('Erro', errorMessage(err));
+    }
+  }
+
   return (
     <Screen edges={[]}>
       <TextField label="Item" value={name} onChangeText={setName} placeholder="Ex.: Leite integral" autoFocus={!item} />
@@ -279,6 +294,16 @@ function PantryForm({ item }: { item?: PantryItem }) {
           <Button title={THAW_ACTION} icon="snowflake-off" variant="secondary" onPress={onThaw} loading={thaw.isPending} />
           {preview ? <Text variant="small">{preview}</Text> : null}
         </View>
+      ) : null}
+      {item ? (
+        <Button
+          title={PANTRY_CONSUMED_ACTION}
+          icon="check"
+          variant="secondary"
+          onPress={() => void consumeNow()}
+          loading={consume.isPending}
+          disabled={save.isPending || thaw.isPending}
+        />
       ) : null}
       {item?.product_id ? (
         <Text variant="small">Item ligado a um produto com histórico de preço.</Text>

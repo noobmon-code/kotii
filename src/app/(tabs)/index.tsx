@@ -20,6 +20,7 @@ import { budgetProgress } from '@/domain/budget';
 import { todayISO } from '@/domain/dates';
 import { billsDueSoon, monthRange, summarize } from '@/domain/finance';
 import { todayEntries } from '@/domain/familyEvents';
+import { groupPantry } from '@/domain/pantry';
 import type { FirstStepKey } from '@/domain/firstSteps';
 import { currentTimeHHMM, doseKey, dosesForDay } from '@/domain/medications';
 import { listExclusion, type PurchaseRecord } from '@/domain/recentPurchases';
@@ -36,6 +37,7 @@ import {
   TODAY_BLOCK_TITLES,
   todayAttention,
   todayItems,
+  todayPantry,
   todaySummary,
 } from '@/domain/today';
 import { SCAN_TITLE } from '@/domain/scan';
@@ -45,6 +47,7 @@ import { useRefills } from '@/features/health/MedicationSections';
 import { useHealthOverview } from '@/features/health/useHealthOverview';
 import { InstallAppCard } from '@/features/InstallAppCard';
 import { MarketTripBanner } from '@/features/MarketTrip';
+import { usePantryActions } from '@/features/PantryActions';
 import { LongCycleGroup, marketItemOf, useLongCycleToday, useMarketAdd } from '@/features/LongCycle';
 import { InviteSheet, inviteOrigin } from '@/features/onboarding/InviteSheet';
 import { OnboardingContinuation } from '@/features/onboarding/OnboardingContinuation';
@@ -130,6 +133,8 @@ export default function TodayScreen() {
   const supplies = useSupplies();
   const openMarketList = useOpenMarketList();
   const [paying, setPaying] = useState<Bill | null>(null);
+  // O menu da despensa, que a linha da despensa (nas sugestões) abre só com aquela compra.
+  const pantryActions = usePantryActions();
   // Itens de todas as listas abertas; os postos agora há pouco somem já no toque.
   const onLists = useMemo(() => (lists.data ?? []).flatMap((l) => l.items), [lists.data]);
   const restocked = useJustListed(lists.data ? onLists : undefined);
@@ -211,7 +216,6 @@ export default function TodayScreen() {
     chores: chores.data ?? [],
     bills: billsDue,
     budgets: budgetLines,
-    pantry: pantry.data ?? [],
     supplies: supplies.data?.supplies ?? [],
     documents: documents.data ?? [],
     equipment: equipment.data ?? [],
@@ -234,7 +238,8 @@ export default function TodayScreen() {
     billsAbove,
     onPay: setPaying,
   });
-  const activeLists = (lists.data ?? []).filter((l) => l.pending > 0);
+  // A despensa vencida ou vencendo fica nas sugestões (domain/today): não é pendência, não conta nem segura o "Tudo em dia".
+  const pantryDue = todayPantry(pantry.data ?? [], today);
   // "Acho que acabou": do mercado, menos o que já está em alguma lista aberta.
   const restock = useRestock(lists.isSuccess ? onLists : undefined, purchases.data, restocked.pending, today);
   // "Hora de trocar": o que dura meses e passou do prazo (domain/longCycle). Só com tudo o que pode esconder uma linha
@@ -338,8 +343,8 @@ export default function TodayScreen() {
         </Card>
       ) : null}
 
-      <TodayBlock title={TODAY_BLOCK_TITLES.agora} block={blocks.agora} row={row} />
-      <TodayBlock title={TODAY_BLOCK_TITLES.emBreve} block={blocks.emBreve} row={row} />
+      <TodayBlock title={TODAY_BLOCK_TITLES.agora} items={blocks.agora} row={row} />
+      <TodayBlock title={TODAY_BLOCK_TITLES.emBreve} items={blocks.emBreve} row={row} />
 
       {firstSteps.shown ? (
         <FirstStepsCard steps={firstSteps.shown} onStep={openStep} onSkip={firstSteps.skip} onDismiss={firstSteps.dismiss} />
@@ -348,9 +353,13 @@ export default function TodayScreen() {
   );
   const suggestions = (
     <TodaySuggestions
+      today={today}
       restock={restock}
       adding={marketAdd.busy}
       onRestock={(restockItems, open) => void marketAdd.add(restockItems, open)}
+      pantry={pantryDue}
+      // A linha da despensa abre o menu da despensa só com aquela compra (a que vence): "Consumido / descartado" é dela.
+      onPantry={(item) => pantryActions.open(groupPantry([item])[0])}
       longCycle={
         longCycle.shown.length || longCycle.notice ? (
           <LongCycleGroup
@@ -368,7 +377,6 @@ export default function TodayScreen() {
         ) : null
       }
       menu={menu.data ?? []}
-      lists={activeLists}
     />
   );
 
@@ -425,6 +433,7 @@ export default function TodayScreen() {
       )}
 
       {paying ? <PayBillModal bill={paying} onClose={() => setPaying(null)} /> : null}
+      {pantryActions.element}
       {/* A casa que acabou de nascer pelo começo: a primeira lista, ou "Você entrou na casa!". */}
       <OnboardingContinuation />
       {household.data ? (
