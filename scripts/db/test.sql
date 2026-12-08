@@ -14191,6 +14191,44 @@ begin
   assert j::text !~ '(Ana|Beto|Dani|Gabi|Hugo|Iara|João|Lia|Rex|Pet|Casa|MERCADO|ARROZ)', 'no name of a person, household, store or item';
 end $$;
 
+-- O uso guardado de um dia sai pelas casas que já tinham usado naquele dia (guardadas na foto dele), não pelas do mês
+-- agora: com 6 casas no Nuke deste mês, a véspera em que só 1 casa tinha usado continua escondida, e um dia guardado
+-- antes de 20261208130300 (sem as casas) também.
+reset role;
+insert into public.app_daily_stats (day, accounts, active_users, households, ai_month, ai_month_households, backfilled)
+values
+  ((now() at time zone 'America/Sao_Paulo')::date - 1, 9, 1, 6,
+   '{"chat": 3, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}',
+   '{"chat": 1, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}', false),
+  ((now() at time zone 'America/Sao_Paulo')::date - 2, 9, 1, 6,
+   '{"chat": 2, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}', '{}', false)
+on conflict (day) do update set ai_month = excluded.ai_month, ai_month_households = excluded.ai_month_households,
+  backfilled = excluded.backfilled;
+do $$
+declare
+  s public.app_daily_stats;
+begin
+  select * into s from public.app_daily_stats where day = (now() at time zone 'America/Sao_Paulo')::date;
+  assert s.ai_month_households = '{"chat": 6, "photo": 2, "menu": 2, "nfce": 0, "finance": 0, "product": 0}',
+    'the snapshot keeps how many households used each kind this month, zero included: ' || s.ai_month_households::text;
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+  today date := (now() at time zone 'America/Sao_Paulo')::date;
+begin
+  assert (select e -> 'ai' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today - 1, 'YYYY-MM-DD'))
+    = '{"chat": null, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}',
+    'a day when one household had used the Nuke: withheld, whatever the month has now: ' || (j -> 'daily')::text;
+  assert (select e -> 'ai' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today - 2, 'YYYY-MM-DD'))
+    = '{"chat": null, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}',
+    'a day stored without the households: withheld: ' || (j -> 'daily')::text;
+  assert (select e -> 'ai' ->> 'chat' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today, 'YYYY-MM-DD')) = '249',
+    'today, six households: out';
+end $$;
+
 -- As pessoas nas casas (uma vez por casa de cada uma) saem só quando não dão de volta nenhum número escondido: nem as
 -- sem casa, nem um teto para as casas com 2 ou mais pessoas, nem as casas a mais de quem tem mais de uma. Beto,
 -- Fabi, Dani e Caio entram cada um numa casa nova: 5 casas com 2 ou mais pessoas, mas 4 casas a mais (13 pessoas
@@ -14794,7 +14832,10 @@ begin
   assert (select request_id is not null from public.store_names where cnpj = '16345678000146'), 'the others still wait';
 end $$;
 
--- A moderação vê o nome da nota e os apelidos sem CPF, e os nomes padrão das outras lojas da mesma empresa.
+-- A moderação vê o nome da nota e os apelidos sem CPF, e os nomes padrão das outras lojas da mesma empresa. O
+-- gatilho stores_clean_cpf (20261208130100) já tira o CPF ao gravar; sem ele, os nomes ficam gravados com o CPF,
+-- como antes daquela migração, e é a própria lista que tem de tirar.
+alter table public.stores disable trigger stores_clean_cpf;
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'user_n2', false) \gset
 insert into public.stores (name, cnpj) values ('JOSE DA SILVA 123.456.789-01', '31345678000195');
@@ -14802,6 +14843,12 @@ select set_config('request.jwt.claim.sub', :'user_n3', false) \gset
 insert into public.stores (name, cnpj) values ('JOSE DA SILVA 12345678901', '31345678000195');
 update public.stores set name = 'Zé da esquina CPF 12345678901' where cnpj = '31345678000195';
 reset role;
+alter table public.stores enable trigger stores_clean_cpf;
+do $$
+begin
+  assert (select count(*) from public.stores where cnpj = '31345678000195' and (name || ' ' || coalesce(printed_name, '')) ~ '\d{3}\.?\d{3}\.?\d{3}') = 2,
+    'the names are stored with the CPF, so the review list is what takes it out';
+end $$;
 insert into public.store_names (cnpj, name, source, reviewed_at) values
   ('47508411114402', 'Pão de Açúcar', 'revisao', now()), ('47508411000288', 'Pão de Açúcar', 'revisao', now()),
   ('47508411000369', 'Extra', 'revisao', now())
@@ -14874,7 +14921,20 @@ begin
 end $$;
 select set_config('request.jwt.claim.sub', :'user_n5', false) \gset
 insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+-- O apelido gravado com o CPF, como antes de 20261208130100 (sem o gatilho que hoje o tira): quem o tira é a lista.
+reset role;
+alter table public.stores disable trigger stores_clean_cpf;
+set role authenticated;
 update public.stores set name = 'Vendinha da Esquina CPF 123.456.789-01' where cnpj = '57345678000195';
+reset role;
+alter table public.stores enable trigger stores_clean_cpf;
+do $$
+begin
+  assert (select name from public.stores where cnpj = '57345678000195' and household_id = (
+            select household_id from public.household_members where user_id = '00000000-0000-0000-0000-0000000002f7'))
+    = 'Vendinha da Esquina CPF 123.456.789-01', 'the nickname is stored with the CPF';
+end $$;
+set role authenticated;
 select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
 do $$
 declare

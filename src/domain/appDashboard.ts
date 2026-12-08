@@ -40,8 +40,9 @@ export const APP_WITHHELD = `menos de ${APP_MIN_COUNT}`;
 
 /** Embaixo de tudo: o que "menos de 5" quer dizer. */
 export const APP_DASHBOARD_SMALL_NOTE =
-  `Um número que vem de menos de ${APP_MIN_COUNT} casas ou pessoas aparece como “${APP_WITHHELD}”, e o que elas ` +
-  'fizeram (mensagens, registros, notas) fica sem número. Zero continua zero.';
+  'Fora os totais da base (contas, casas e pessoas ativas, também as novas e as de cada dia, e as mensagens com o ' +
+  `Nuke de cada dia), um número que vem de menos de ${APP_MIN_COUNT} casas ou pessoas aparece como “${APP_WITHHELD}”, ` +
+  'e o que elas fizeram (mensagens, registros, notas) fica sem número. Zero continua zero.';
 
 /** Embaixo de tudo: como "ativa" é medida, e os limites dessa medida. */
 export const APP_DASHBOARD_ACTIVITY_NOTE =
@@ -669,8 +670,8 @@ function windowDays(today: string): string[] {
  * o acumulado de D menos o de D-1, quando D-1 é o dia anterior no mesmo mês e os dois dias foram contados de
  * verdade (não reconstruídos); no dia 1º, é o acumulado de D. Num dia contado de verdade, o uso guardado como
  * `{}` (`ai` null) é zero: ninguém tinha usado a IA no mês até ali. Uma queda (um uso devolvido) conta zero. Os
- * outros dias ficam de fora: não há como saber. Um dia cujo acumulado (ou o da véspera) veio escondido, de um mês
- * em que menos de 5 casas usaram o Nuke, entra como null: tem valor, mas sem número.
+ * outros dias ficam de fora: não há como saber. Um dia cujo acumulado (ou o da véspera) veio escondido, porque
+ * menos de 5 casas tinham usado o Nuke no mês até aquele dia, entra como null: tem valor, mas sem número.
  */
 export function nukeMessagesByDay(daily: AppDashboardDay[]): Map<string, SmallCount> {
   const rows = new Map(daily.map((row) => [row.day, row]));
@@ -869,7 +870,7 @@ function nukeSection(d: AppDashboard): DashboardView['nuke'] {
   const hiddenDays = days.filter((key) => byDay.get(key) === null).length;
   const dayNotes = [
     knownDays < days.length ? 'Um dia sem valor não tem a contagem dele ou a do dia anterior.' : null,
-    hiddenDays ? `Um dia sem número é de um mês em que menos de ${APP_MIN_COUNT} casas usaram o Nuke.` : null,
+    hiddenDays ? `Um dia sem número é um dia em que menos de ${APP_MIN_COUNT} casas tinham usado o Nuke no mês.` : null,
   ].filter(Boolean);
   const perDay =
     knownDays >= 2

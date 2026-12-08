@@ -1014,12 +1014,12 @@ describe('dashboardView', () => {
       expect(perDay!.max).toBe(0);
       expect(perDay!.note).toBe(
         'Um dia sem valor não tem a contagem dele ou a do dia anterior. ' +
-          'Um dia sem número é de um mês em que menos de 5 casas usaram o Nuke.',
+          'Um dia sem número é um dia em que menos de 5 casas tinham usado o Nuke no mês.',
       );
       expect(perDay!.accessibilityLabel).toBe(
         'Mensagens com o Nuke por dia, de 24/09 a hoje. Hoje: sem número. 28 dias sem como saber. 2 dias sem número. ' +
           'Um dia sem valor não tem a contagem dele ou a do dia anterior. ' +
-          'Um dia sem número é de um mês em que menos de 5 casas usaram o Nuke.',
+          'Um dia sem número é um dia em que menos de 5 casas tinham usado o Nuke no mês.',
       );
       // Os outros gráficos por dia nunca têm dia escondido.
       expect(hidden().activity.chart.bars.some((bar) => bar.withheld)).toBe(false);

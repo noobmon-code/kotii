@@ -26,8 +26,11 @@
 --   households.shared             casas com 2 ou mais pessoas (elas mesmas)
 --   households.people_without_app fichas de pessoa sem o app (as casas que têm alguma: 6 crianças de 1 casa não saem)
 --   households.pets               fichas de pet (as casas que têm algum)
---   daily[].ai                    o uso da IA acumulado no mês do dia, tipo por tipo (as casas que usaram aquele tipo
---                                 naquele mês, contadas agora em ai_usage); dele sai a conta do Nuke por dia
+--   daily[].ai                    o uso da IA acumulado no mês do dia, tipo por tipo (as casas que já tinham usado
+--                                 aquele tipo naquele mês na hora da foto do dia, guardadas na própria foto, em
+--                                 ai_month_households: as casas de agora em ai_usage incluiriam as que só usaram
+--                                 depois, e o acumulado de um dia 1º de uma casa só sairia); dele sai a conta do Nuke
+--                                 por dia. Um dia guardado antes desta migração não tem as casas e vai null
 --   ai.months[]                   casas e usos de cada mês e tipo (as casas que usaram)
 --   ai.near_limit[], at_limit[]   casas perto do limite e no limite, por tipo (elas mesmas)
 --   features[]                    casas que já usaram, casas em 30 dias (elas mesmas) e registros em 30 dias (as
@@ -40,7 +43,10 @@
 --   terms[], beta[]               pessoas por versão aceita dos termos e por beta (elas mesmas)
 --   shared_prices.rows            linhas dos preços compartilhados: a tabela não diz quem escreveu, então o grupo são
 --                                 as casas que confirmaram, nas semanas que a base guarda, uma nota lida pelo app (QR
---                                 code ou foto), as únicas que escrevem nela
+--                                 code ou foto), as únicas que escrevem nela. É um teto: uma nota de farmácia, com
+--                                 remédio ou de um app sem a leitura do servidor não escreve, então as linhas podem
+--                                 vir de menos casas. Aceito: as linhas mesmas são abertas a toda casa do estado
+--                                 (a leitura aberta), e a contagem não diz de quem são
 --
 -- O que fica de fora da regra, de propósito: o complemento de um número que sai (o total menos ele) não é escondido.
 -- "9 de 10 contas voltaram" diz que 1 não voltou; esconder os dois lados apagaria quase todo o painel com a base de
@@ -49,10 +55,15 @@
 -- que é o número que a tela mostra, e os números que a tela não mostra (as contas confirmadas e as pessoas nas
 -- casas): esconder estes não custa nada na tela, e eles dariam de volta as sem casa e as casas com 2 ou mais pessoas.
 --
+-- O mesmo vale para a diferença de dois números que saem: as mensagens com o Nuke de um dia são o acumulado do dia
+-- menos o da véspera, e podem vir de uma casa só, como as pessoas ativas de um dia podem ser uma só. Contam usos, não
+-- quem usou.
+--
 -- A ordem das linhas também não entrega o número: entre as escondidas, a ordem é a do nome.
 --
--- snapshot_app_stats e app_daily_stats ficam como estão: a foto do dia guarda os totais somados, e é esta leitura que
--- esconde o uso de um mês e tipo de menos de 5 casas. O portão (is_app_admin, 42501) e as permissões não mudam.
+-- A foto do dia (snapshot_app_stats) passa a guardar, ao lado do uso da IA somado, quantas casas tinham usado cada
+-- tipo no mês até ali (app_daily_stats.ai_month_households); é esta leitura que esconde. O portão (is_app_admin,
+-- 42501) e as permissões não mudam.
 
 -- =============================================================================
 -- A regra, numa peça só (sem permissão para o app: roda dentro de app_dashboard, como dono)
@@ -71,6 +82,70 @@ as $$
 $$;
 
 revoke execute on function public.app_shown_count(bigint, bigint, integer) from public, anon, authenticated;
+
+-- =============================================================================
+-- A foto do dia: também as casas que usaram cada tipo de IA no mês até ali
+-- =============================================================================
+
+-- '{}' nos dias guardados antes (e nos reconstruídos): sem as casas, o uso daquele dia não sai.
+alter table public.app_daily_stats add column ai_month_households jsonb not null default '{}'::jsonb;
+
+-- O corpo de 20261121013508, com ai_month_households: as casas com uso acima de zero de cada tipo no mês, com zero
+-- nos tipos que ninguém usou, como ai_month.
+create or replace function public.snapshot_app_stats()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_start timestamptz := v_today::timestamp at time zone 'America/Sao_Paulo';
+  v_end timestamptz := (v_today + 1)::timestamp at time zone 'America/Sao_Paulo';
+begin
+  insert into public.app_daily_stats as s (day, accounts, active_users, households, ai_month, ai_month_households, backfilled, updated_at)
+  values (
+    v_today,
+    (select count(*) from public.app_last_seen() l where l.created_at < v_end),
+    (select count(*) from public.app_activity_users(v_start, v_end)),
+    (select count(*) from public.households h where h.created_at < v_end),
+    '{"chat": 0, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}'::jsonb
+      || coalesce(
+        (select jsonb_object_agg(m.kind, m.uses)
+         from (select u.kind, sum(u.count) as uses from public.ai_usage u where u.month = public.ai_month() group by u.kind) m),
+        '{}'::jsonb
+      ),
+    '{"chat": 0, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}'::jsonb
+      || coalesce(
+        (select jsonb_object_agg(m.kind, m.households)
+         from (select u.kind, count(*) filter (where u.count > 0) as households
+               from public.ai_usage u where u.month = public.ai_month() group by u.kind) m),
+        '{}'::jsonb
+      ),
+    false,
+    now()
+  )
+  on conflict (day) do update set
+    accounts = excluded.accounts,
+    active_users = greatest(s.active_users, excluded.active_users),
+    households = excluded.households,
+    ai_month = excluded.ai_month,
+    ai_month_households = excluded.ai_month_households,
+    backfilled = false,
+    updated_at = now();
+
+  -- O dia anterior também só sobe: a rodada das 0h59 ainda pega quem a das 23h59 não pegou (ou se ela falhou).
+  -- Só as pessoas ativas; um dia sem linha continua sem registro.
+  update public.app_daily_stats s
+  set active_users = v.n, updated_at = now()
+  from (select count(*)::integer as n
+        from public.app_activity_users((v_today - 1)::timestamp at time zone 'America/Sao_Paulo', v_start)) v
+  where s.day = v_today - 1 and s.active_users < v.n;
+end;
+$$;
+
+revoke execute on function public.snapshot_app_stats() from public, anon, authenticated;
+grant execute on function public.snapshot_app_stats() to service_role;
 
 -- =============================================================================
 -- O painel
@@ -147,7 +222,7 @@ begin
       ) d
     ),
     -- O uso da IA dos 6 meses que terminam no de agora, por mês e tipo, com as casas que usaram (contagem acima de
-    -- zero): são elas que decidem se o uso de um mês e tipo sai, aqui e no uso guardado de cada dia.
+    -- zero): são elas que decidem se o uso de um mês e tipo sai (o de cada dia tem as casas guardadas na foto dele).
     ai_households as (
       select u.month, u.kind, sum(u.count) as uses, count(*) filter (where u.count > 0) as households
       from public.ai_usage u
@@ -162,12 +237,13 @@ begin
           'active_users', s.active_users,
           'households', s.households,
           -- O uso acumulado do mês daquele dia, tipo por tipo: o zero sai zero; o resto, só quando 5 casas ou mais
-          -- usaram aquele tipo naquele mês (as casas de agora em ai_usage). O dia reconstruído continua '{}'.
+          -- já tinham usado aquele tipo no mês até aquele dia (guardado na foto do dia; um dia de antes desta
+          -- migração não tem e vai null). O dia reconstruído continua '{}'.
           'ai', (
             select coalesce(jsonb_object_agg(e.key, case
                 when e.value = '0'::jsonb then e.value
                 when coalesce((
-                  select h.households from ai_households h where h.month = to_char(s.day, 'YYYY-MM') and h.kind = e.key
+                  case when jsonb_typeof(s.ai_month_households -> e.key) = 'number' then (s.ai_month_households ->> e.key)::bigint end
                 ), 0) >= v_min then e.value
                 else 'null'::jsonb
               end), '{}'::jsonb)

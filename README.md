@@ -92,7 +92,7 @@ Pré-requisitos: Node 20+, conta no [Supabase](https://supabase.com), chave da [
 
    As funções falam com o banco pelas chaves novas do Supabase (`SUPABASE_PUBLISHABLE_KEYS` e `SUPABASE_SECRET_KEYS`, que o Supabase já entrega a elas; vale a chave `default`, ver `supabase/functions/_shared/apiKeys.ts`). As antigas (`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) só entram se o projeto ainda não tiver as novas.
 
-   **Limpeza das fotos.** Quando a última pessoa sai e apaga a casa, `leave-household` apaga as fotos dela na hora; se o Storage falhar, a casa fica numa fila que o `pg_cron` reprocessa de hora em hora. O mesmo agendamento apaga as fotos de nota que nenhuma nota aponta mais, com mais de uma hora (`receipt_photos_to_forget`): as da nota confirmada (ela não guarda foto), a que mostrou um CPF quando a `parse-receipt` não conseguiu apagá-la na hora, e as de uma leitura que não virou nota. Só a API do Storage apaga o arquivo, então quem apaga é a `leave-household`, no modo drain, até 1000 por hora; depois da migração `20261208130000_receipt_photos_forgotten.sql`, as fotos das notas já confirmadas saem nas horas seguintes (`select count(*) from public.receipt_photos_to_forget(1000);` mostra quantas faltam). Para isso, o banco precisa da URL do projeto no Vault (o segredo que autoriza essa chamada, `cleanup_cron_secret`, o `db push` cria sozinho; a chamada não leva chave do Supabase). Rode uma vez no SQL Editor:
+   **Limpeza das fotos.** Quando a última pessoa sai e apaga a casa, `leave-household` apaga as fotos dela na hora; se o Storage falhar, a casa fica numa fila que o `pg_cron` reprocessa de hora em hora. O mesmo agendamento apaga as fotos de nota que nenhuma nota aponta mais, com mais de uma hora (`receipt_photos_to_forget`): as da nota confirmada (ela não guarda foto), a que mostrou um CPF quando a `parse-receipt` não conseguiu apagá-la na hora, e as de uma leitura que não virou nota. Só a API do Storage apaga o arquivo, então quem apaga é a `leave-household`, no modo drain, até 1000 por hora; depois da migração `20261208130000_receipt_photos_forgotten.sql`, as fotos das notas já confirmadas saem nas horas seguintes (`select count(*) from public.receipt_photos_to_forget(1000);` mostra quantas faltam, até 1000: 1000 quer dizer 1000 ou mais, e conta também as de leituras que não viraram nota). Para isso, o banco precisa da URL do projeto no Vault (o segredo que autoriza essa chamada, `cleanup_cron_secret`, o `db push` cria sozinho; a chamada não leva chave do Supabase). Rode uma vez no SQL Editor:
 
    ```sql
    select vault.create_secret('https://SEU_PROJECT_REF.supabase.co', 'project_url');
@@ -318,6 +318,7 @@ Os números de uso do Kotii para quem mantém o app: quantas contas, quantas pes
 **Privacidade.**
 
 - A função `app_dashboard` (do banco, com os poderes do dono) devolve só contagens: nunca id, e-mail ou nome de pessoa, nem id ou nome de casa, nem nada por pessoa ou por casa. Não lê `profiles` nem o conteúdo das tabelas `fin_*` (do consultor, só quantas pessoas têm o beta); da base de preços compartilhados, só o total de linhas, nada por mercado ou por dia. As conversas do Nuke não ficam guardadas em lugar nenhum.
+- Números pequenos (decisão do dono de 08/12/2026, `20261208130300_app_dashboard_small_counts.sql`): fora os totais da base (contas, casas e pessoas ativas, também as novas e as de cada dia, e as mensagens com o Nuke de cada dia), um número que vem de menos de 5 casas ou pessoas sai do banco como `null` e a tela escreve "menos de 5"; zero continua zero. O uso da IA de cada dia sai pelas casas que já tinham usado naquele dia, guardadas na foto do dia (`ai_month_households`): os dias guardados antes da migração ficam sem número. O complemento de um número que sai (o total menos ele) e a diferença de dois números que saem (as mensagens do Nuke num dia) não são escondidos.
 - No app, os números ficam só na memória: fora do cache guardado no aparelho e longe do retrato do Nuke e do consultor (um teste confere).
 - Os termos de uso contam que quem mantém o Kotii vê só esses totais, e, à parte, os recados que a própria pessoa mandou (ver [Recados](#recados)).
 
@@ -338,6 +339,8 @@ Os números de uso do Kotii para quem mantém o app: quantas contas, quantas pes
 3. Abra Família → Configurações (a linha "Painel do app" pode levar alguns minutos para aparecer num app que já estava aberto).
 
 Para conferir a tarefa: `select jobname, schedule from cron.job where jobname = 'app-daily-stats';`; os erros ficam em `cron.job_run_details`. Antes da migração, a linha não aparece e `/painel` diz que o painel ainda não está disponível.
+
+A migração dos números pequenos (`20261208130300_app_dashboard_small_counts.sql`) vai depois do app publicado: o app de antes dela não entende o `null` e diz que o painel chegou num formato que ele não entende.
 
 ### Recados
 

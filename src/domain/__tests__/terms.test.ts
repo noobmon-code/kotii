@@ -286,12 +286,15 @@ describe('termos de uso', () => {
     const stored = section('O que o app guarda e para quê');
     expect(stored).toContain('o nome do mercado sem o CPF que a nota de um microempreendedor às vezes traz nele');
     expect(stored).toContain('A foto de uma nota fiscal sai de lá depois que a nota é confirmada ou descartada, ou logo depois da leitura, quando mostra o CPF de alguém.');
-    expect(stored).toContain('Um número que vem de menos de 5 casas ou pessoas aparece para ele só como “menos de 5”');
+    expect(stored).toContain('qualquer outro número que vem de menos de 5 casas ou pessoas aparece para ele só como “menos de 5”');
+    // Os totais da base ficam exatos de propósito (app_dashboard): os termos não prometem esconder esses.
+    expect(stored).toContain('Ficam exatos só os totais da base (quantas contas e casas existem, quantas são novas, também por dia, quantas pessoas abriram o app em cada dia e nos últimos dias e quantas mensagens o Nuke recebeu em cada dia)');
     const ai = section('Inteligência artificial');
-    expect(ai).toContain('a de uma nota fiscal, só até você confirmar ou descartar a nota, e nem isso quando a IA vê nela o CPF de alguém');
+    expect(ai).toContain('a de uma nota fiscal, só enquanto a nota é rascunho: descartada a nota, ela é apagada na hora, e confirmada, na limpeza que roda de hora em hora; e nem isso quando a IA vê nela o CPF de alguém');
     expect(ai).not.toContain('(a foto fica guardada)');
     const reminders = section('Avisos');
-    expect(reminders).toContain('Não há histórico de idas: o servidor apaga sozinho, todo dia, a ida de mais de 7 dias');
+    expect(reminders).toContain('Não há histórico de idas: uma vez por dia, o servidor apaga sozinho a ida que já passou de 7 dias');
+    expect(reminders).toContain('A ida fica no máximo uns 8 dias, e o registro, uns 2.');
     expect(section('Apagar dados e sair')).not.toContain('idas ao mercado');
   });
 

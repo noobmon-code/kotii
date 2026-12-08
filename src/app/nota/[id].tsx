@@ -2411,8 +2411,12 @@ function PackAnswer({
 
 /**
  * Fotos da nota; nota comprida vem em partes, uma embaixo da outra. No celular, a tela inteira; no computador, uma
- * caixa grande no meio da janela (SheetModal). Fecha pelo X e, no navegador, pelo Esc.
+ * caixa grande no meio da janela (SheetModal). Fecha pelo X e, no navegador, pelo Esc. A foto fica só na memória
+ * (`RECEIPT_PHOTO_CACHE`): o servidor a apaga quando a nota é confirmada ou descartada, e o aparelho não guarda cópia.
  */
+/** Nunca no disco: o padrão do expo-image ('disk') guardaria a foto no aparelho depois de o servidor a apagar. */
+const RECEIPT_PHOTO_CACHE = 'memory';
+
 function ImageViewer({ urls, onClose }: { urls: string[] | null; onClose: () => void }) {
   return (
     <SheetModal visible={Boolean(urls?.length)} photo onClose={onClose}>
@@ -2423,7 +2427,7 @@ function ImageViewer({ urls, onClose }: { urls: string[] | null; onClose: () => 
         <IconButton icon="close" label="Fechar" onPress={onClose} />
       </Row>
       {urls?.length === 1 ? (
-        <Image source={{ uri: urls[0] }} style={styles.flex} contentFit="contain" />
+        <Image source={{ uri: urls[0] }} style={styles.flex} contentFit="contain" cachePolicy={RECEIPT_PHOTO_CACHE} />
       ) : (
         <ScrollView contentContainerStyle={styles.photos}>
           {urls?.map((url, index) => (
@@ -2432,6 +2436,7 @@ function ImageViewer({ urls, onClose }: { urls: string[] | null; onClose: () => 
               source={{ uri: url }}
               style={styles.photo}
               contentFit="contain"
+              cachePolicy={RECEIPT_PHOTO_CACHE}
               accessibilityLabel={`Parte ${index + 1} da nota`}
             />
           ))}
