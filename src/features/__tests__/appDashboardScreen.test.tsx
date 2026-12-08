@@ -11,6 +11,7 @@ import {
   APP_DASHBOARD_INVALID,
   APP_DASHBOARD_NOT_READY,
   APP_DASHBOARD_PRIVACY,
+  APP_DASHBOARD_SMALL_NOTE,
   APP_FEATURES,
   dashboardView,
   parseAppDashboard,
@@ -141,6 +142,56 @@ function rawDashboard(): Record<string, unknown> {
   };
 }
 
+/**
+ * O mesmo banco pequeno como app_dashboard responde desde 20261208130300_app_dashboard_small_counts: os totais da
+ * base exatos e null no lugar de todo número que vem de menos de 5 casas ou pessoas (zero continua zero).
+ */
+function withheldDashboard(): Record<string, unknown> {
+  const raw = rawDashboard();
+  const ai = raw.ai as Record<string, unknown>;
+  return {
+    ...raw,
+    accounts: { total: 5, new_7d: 1, new_30d: 3, confirmed: null, in_household: null },
+    retention: { eligible: 4, returned: null },
+    households: { total: 4, shared: null, members: null, people_without_app: null, pets: null, new_30d: 2 },
+    daily: [
+      { day: '2026-10-21', accounts: 4, active_users: 2, households: 3, ai: {}, backfilled: true },
+      { day: '2026-10-22', accounts: 5, active_users: 3, households: 4, ai: { chat: null, nfce: 0 }, backfilled: false },
+      { day: '2026-10-23', accounts: 5, active_users: 2, households: 4, ai: { chat: null, nfce: 0 }, backfilled: false },
+    ],
+    ai: {
+      ...ai,
+      months: [
+        { month: '2026-09', kind: 'chat', uses: 40, households: 5 },
+        { month: '2026-10', kind: 'chat', uses: null, households: null },
+        { month: '2026-10', kind: 'photo', uses: null, households: null },
+        { month: '2026-10', kind: 'product', uses: null, households: null },
+      ],
+      near_limit: (ai.near_limit as { kind: string }[]).map(({ kind }) => ({ kind, households: kind === 'photo' ? null : 0 })),
+      at_limit: (ai.at_limit as { kind: string }[]).map(({ kind }) => ({ kind, households: kind === 'product' ? null : 0 })),
+    },
+    features: APP_FEATURES.map((feature) =>
+      feature.key === 'lista' || feature.key === 'notas'
+        ? { key: feature.key, households: null, households_30d: null, events_30d: null }
+        : { key: feature.key, households: 0, households_30d: 0, events_30d: 0 },
+    ),
+    receipt_sources: [
+      { source: 'qrcode', receipts_30d: 0 },
+      { source: 'ai', receipts_30d: null },
+      { source: 'manual', receipts_30d: 0 },
+    ],
+    platforms: [
+      { platform: 'computador', users: null },
+      { platform: 'ios', users: null },
+    ],
+    clients: [{ client: 'navegador', users: null }],
+    push: { subscriptions: null, users: null },
+    terms: [{ version: TERMS_ACCEPT_VERSION, users: null }],
+    beta: [{ feature: 'finance', users: null }],
+    shared_prices: { rows: null },
+  };
+}
+
 const answer = (data: unknown) => ({ data, error: null });
 const refusal = { data: null, error: { code: '42501', message: APP_DASHBOARD_FORBIDDEN } };
 
@@ -252,6 +303,7 @@ describe('Painel do app', () => {
     expect(text).toContain('3 pessoas pelo navegador.');
     expect(text).toContain('Avisos do navegador3 pessoas6 navegadores inscritos');
     expect(text).toContain(APP_DASHBOARD_PRIVACY);
+    expect(text).toContain(APP_DASHBOARD_SMALL_NOTE);
     expect(text).toContain(APP_DASHBOARD_ACTIVITY_NOTE);
 
     // Tudo o que a tela escreve sai da visão do domínio: os gráficos são uma imagem cada, com a frase dela.
@@ -267,6 +319,51 @@ describe('Painel do app', () => {
     for (const stat of view.stats.items) {
       expect(renderer!.root.findAll((node) => node.props.accessibilityLabel === stat.accessibilityLabel).length).toBeGreaterThan(0);
     }
+  });
+
+  it('um número de menos de 5 casas ou pessoas: "menos de 5" no lugar dele, a linha sem barra e o mês com o toco vazado', async () => {
+    mockDb.dashboard.mockResolvedValue(answer(withheldDashboard()));
+    const text = await mount();
+    // Os totais da base continuam exatos.
+    expect(text).toContain('Contas5+1 em 7 dias');
+    expect(text).toContain('Ativas em 7 dias32 em 24 h · 5 em 30 dias');
+    expect(text).toContain('Casas4Menos de 5 com 2 ou mais pessoas');
+    expect(text).toContain('Nuke no mêsMenos de 5casasMensagens sem número · mês passado 40');
+    expect(text).toContain('Lista de comprasMenos de 5 casasRegistros sem número');
+    expect(text).toContain('As notas confirmadas nos últimos 30 dias vêm de menos de 5 casas: o número fica escondido.');
+    expect(text).toContain('No limite: menos de 5 casas em fotos de produto. Perto do limite: menos de 5 casas em leituras de foto.');
+    expect(text).toContain('Fotos de produto (Escanear)Menos de 5 casasUso sem número · limite de 50 por casa');
+    expect(text).toContain('Contas sem casaMenos de 5 contas');
+    expect(text).toContain('Voltaram depois do primeiro diaMenos de 5 contas');
+    expect(text).toContain('Aceitaram os termos atuaisMenos de 5 contas');
+    expect(text).toContain('iPhone/iPadMenos de 5 pessoas');
+    expect(text).toContain('Menos de 5 pessoas pelo navegador.');
+    expect(text).toContain('Avisos do navegadorMenos de 5 pessoasNavegadores inscritos sem número');
+    expect(text).toContain('Consultor financeiro (beta)Menos de 5 pessoas');
+    expect(text).toContain('Preços compartilhadosMenos de 5 casas');
+    expect(text).toContain(APP_DASHBOARD_SMALL_NOTE);
+    // Nenhuma porcentagem sai de um número escondido (a de "sem casa", a de quem voltou, a dos termos).
+    expect(text).not.toMatch(/\(\d+%\)/);
+
+    const view = dashboardView(parseAppDashboard(withheldDashboard()), { termsVersion: TERMS_ACCEPT_VERSION });
+    // O gráfico do Nuke por mês: o mês escondido sem número e sem altura, e o leitor de tela diz "menos de 5".
+    expect(charts()).toContain(view.nuke.months.accessibilityLabel);
+    expect(view.nuke.months.accessibilityLabel).toContain('outubro até agora: menos de 5 casas usaram.');
+    expect(text).toContain('menos de 5 casas');
+    expect(text).toContain(view.nuke.months.note!);
+    const dashed = viewStyles().filter((style) => style.borderStyle === 'dashed');
+    // O toco do mês escondido: baixo, vazado, sem cor dentro.
+    expect(dashed.some((style) => style.height === 12 && style.backgroundColor === undefined)).toBe(true);
+
+    // A linha escondida: a trilha vazada, e nenhuma barra dentro dela.
+    const row = view.features.active.find((entry) => entry.key === 'lista')!;
+    expect(row.withheld).toBe(true);
+    const node = renderer!.root.findAll((entry) => entry.props.accessibilityLabel === row.accessibilityLabel && typeof entry.type === 'string')[0];
+    const inside = node
+      .findAll((entry) => String(entry.type) === 'View' && entry.props.style !== undefined)
+      .map((entry) => (StyleSheet.flatten(entry.props.style) ?? {}) as Record<string, unknown>);
+    expect(inside.some((style) => style.borderStyle === 'dashed' && style.height === 8)).toBe(true);
+    expect(inside.some((style) => typeof style.width === 'string' && String(style.width).endsWith('%'))).toBe(false);
   });
 
   it('"Ver todas" abre as funções sem uso em 30 dias, e "Ver menos" fecha', async () => {

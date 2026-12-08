@@ -8,7 +8,10 @@ import {
   APP_DASHBOARD_ACTIVITY_NOTE,
   APP_DASHBOARD_INVALID,
   APP_DASHBOARD_PRIVACY,
+  APP_DASHBOARD_SMALL_NOTE,
   APP_FEATURES,
+  APP_MIN_COUNT,
+  APP_WITHHELD,
   DASHBOARD_DAYS,
   dashboardView,
   nukeMessagesByDay,
@@ -25,7 +28,11 @@ const NOW = new Date('2026-10-23T15:00:00Z');
 
 type Raw = Record<string, unknown>;
 
-/** A resposta de app_dashboard do contrato, com os números de um banco pequeno. */
+/**
+ * A resposta de app_dashboard do contrato, com os números de um banco pequeno, todos exatos, como um servidor de
+ * antes de 20261208130300_app_dashboard_small_counts mandava (também os de menos de 5 casas ou pessoas): o app
+ * mostra como vierem. A resposta do servidor de agora, com os números pequenos escondidos, é `withheldDashboard`.
+ */
 function rawDashboard(): Raw {
   return {
     generated_at: '2026-10-23T14:05:00Z',
@@ -147,6 +154,73 @@ function emptyDashboard(): Raw {
   };
 }
 
+/**
+ * A resposta de app_dashboard desde 20261208130300_app_dashboard_small_counts num banco pequeno: os totais da base
+ * exatos, e null no lugar de todo número que vem de menos de 5 casas ou pessoas (zero continua zero).
+ */
+function withheldDashboard(): Raw {
+  const ai = (chat: number | null) => ({ chat, photo: null, menu: 0, nfce: 0, finance: 0, product: null });
+  return {
+    generated_at: '2026-10-23T14:05:00Z',
+    today: TODAY,
+    // As 10 confirmadas dariam as 2 sem confirmar: escondidas.
+    accounts: { total: 12, new_7d: 2, new_30d: 4, confirmed: null, in_household: null },
+    active: { d1: 3, d7: 6, d30: 9 },
+    retention: { eligible: 10, returned: null },
+    // As pessoas nas casas dariam de volta as sem casa e as casas com 2 ou mais pessoas: escondidas também.
+    households: { total: 6, shared: null, members: null, people_without_app: null, pets: 0, new_30d: 2 },
+    signups: Array.from({ length: 30 }, (_, index) => ({ day: addDays(TODAY, index - 29), count: index === 29 ? 2 : 0 })),
+    daily: [
+      { day: '2026-10-20', accounts: 11, active_users: 4, households: 6, ai: {}, backfilled: true },
+      { day: '2026-10-21', accounts: 11, active_users: 5, households: 6, ai: ai(0), backfilled: false },
+      { day: '2026-10-22', accounts: 12, active_users: 6, households: 6, ai: ai(null), backfilled: false },
+      { day: '2026-10-23', accounts: 12, active_users: 4, households: 6, ai: ai(null), backfilled: false },
+    ],
+    ai: {
+      month: '2026-10',
+      limits: { chat: 300, photo: 100, menu: 20, nfce: 200, finance: 100, product: 50 },
+      months: [
+        { month: '2026-09', kind: 'chat', uses: 120, households: 5 },
+        { month: '2026-10', kind: 'chat', uses: null, households: null },
+        { month: '2026-10', kind: 'photo', uses: null, households: null },
+        { month: '2026-10', kind: 'product', uses: null, households: null },
+      ],
+      near_limit: APP_AI_KINDS.map((kind) => ({ kind, households: kind === 'chat' ? null : 0 })),
+      at_limit: APP_AI_KINDS.map((kind) => ({ kind, households: kind === 'product' ? null : 0 })),
+    },
+    features: APP_FEATURES.map((feature) => {
+      if (feature.key === 'lista') return { key: 'lista', households: 6, households_30d: 5, events_30d: 40 };
+      if (feature.key === 'notas') return { key: 'notas', households: null, households_30d: null, events_30d: null };
+      if (feature.key === 'tarefas') return { key: 'tarefas', households: 5, households_30d: null, events_30d: null };
+      if (feature.key === 'exames') return { key: 'exames', households: null, households_30d: 0, events_30d: 0 };
+      return { key: feature.key, households: 0, households_30d: 0, events_30d: 0 };
+    }),
+    // Uma origem com notas escondida esconde todas as com notas.
+    receipt_sources: [
+      { source: 'qrcode', receipts_30d: null },
+      { source: 'ai', receipts_30d: null },
+      { source: 'manual', receipts_30d: 0 },
+    ],
+    // As escondidas depois, na ordem do nome, como o servidor manda.
+    platforms: [
+      { platform: 'android', users: 6 },
+      { platform: 'computador', users: null },
+      { platform: 'ios', users: null },
+    ],
+    clients: [
+      { client: 'navegador', users: 5 },
+      { client: 'app', users: null },
+    ],
+    push: { subscriptions: null, users: null },
+    terms: [
+      { version: '2026-10-22', users: 8 },
+      { version: '2026-10-18', users: null },
+    ],
+    beta: [{ feature: 'finance', users: null }],
+    shared_prices: { rows: null },
+  };
+}
+
 const view = (raw: Raw = rawDashboard(), now: Date = NOW) => dashboardView(parseAppDashboard(raw), { termsVersion: TERMS, now });
 
 /** Uma cópia com um caminho trocado ("ai.limits.chat"); `undefined` apaga a chave. */
@@ -247,6 +321,36 @@ describe('parseAppDashboard', () => {
     expect(() => parseAppDashboard(withValue(raw, 'ai.limits', { chat: 300, video: 'muito' }))).toThrow(APP_DASHBOARD_INVALID);
   });
 
+  it('lê null nos números que o servidor esconde (menos de 5 casas ou pessoas), e o zero continua zero', () => {
+    const d = parseAppDashboard(withheldDashboard());
+    expect(d.accounts).toEqual({ total: 12, new7d: 2, new30d: 4, confirmed: null, inHousehold: null });
+    expect(d.retention).toEqual({ eligible: 10, returned: null });
+    expect(d.households).toEqual({ total: 6, shared: null, members: null, peopleWithoutApp: null, pets: 0, new30d: 2 });
+    expect(d.daily[2].ai).toEqual({ chat: null, photo: null, menu: 0, nfce: 0, finance: 0, product: null });
+    // O dia reconstruído continua sem o uso.
+    expect(d.daily[0].ai).toBeNull();
+    expect(d.ai.months.find((row) => row.month === '2026-10' && row.kind === 'chat')).toEqual({
+      month: '2026-10',
+      kind: 'chat',
+      uses: null,
+      households: null,
+    });
+    expect(d.ai.nearLimit.find((row) => row.kind === 'chat')).toEqual({ kind: 'chat', households: null });
+    expect(d.ai.nearLimit.find((row) => row.kind === 'photo')).toEqual({ kind: 'photo', households: 0 });
+    expect(d.features.find((row) => row.key === 'notas')).toEqual({ key: 'notas', households: null, households30d: null, events30d: null });
+    expect(d.receiptSources).toEqual([
+      { source: 'qrcode', receipts30d: null },
+      { source: 'ai', receipts30d: null },
+      { source: 'manual', receipts30d: 0 },
+    ]);
+    expect(d.platforms[1]).toEqual({ platform: 'computador', users: null });
+    expect(d.clients[1]).toEqual({ client: 'app', users: null });
+    expect(d.push).toEqual({ subscriptions: null, users: null });
+    expect(d.terms[1]).toEqual({ version: '2026-10-18', users: null });
+    expect(d.beta).toEqual([{ feature: 'finance', users: null }]);
+    expect(d.sharedPrices).toEqual({ rows: null });
+  });
+
   it('-0 vira 0 (nunca "-0" na tela)', () => {
     const d = parseAppDashboard(withValue(rawDashboard(), 'accounts.new_7d', -0));
     expect(Object.is(d.accounts.new7d, 0)).toBe(true);
@@ -290,6 +394,16 @@ describe('parseAppDashboard', () => {
     ['função repetida', (raw) => withValue(raw, 'features', [(raw.features as Raw[])[0], (raw.features as Raw[])[0]])],
     ['versão dos termos vazia', (raw) => withValue(raw, 'terms', [{ version: ' ', users: 1 }])],
     ['chave da função que não é texto', (raw) => withValue(raw, 'features', [{ key: 3, households: 0, households_30d: 0, events_30d: 0 }])],
+    // Só os números que o servidor esconde podem vir null: os totais da base, nunca.
+    ['total de contas null', (raw) => withValue(raw, 'accounts.total', null)],
+    ['contas novas null', (raw) => withValue(raw, 'accounts.new_7d', null)],
+    ['pessoas ativas null', (raw) => withValue(raw, 'active.d7', null)],
+    ['contas que voltariam null', (raw) => withValue(raw, 'retention.eligible', null)],
+    ['total de casas null', (raw) => withValue(raw, 'households.total', null)],
+    ['casas novas null', (raw) => withValue(raw, 'households.new_30d', null)],
+    ['conta nova do dia null', (raw) => withValue(raw, 'signups.0.count', null)],
+    ['ativas do dia guardado null', (raw) => withValue(raw, 'daily.0.active_users', null)],
+    ['limite da IA null', (raw) => withValue(raw, 'ai.limits.chat', null)],
   ];
   it.each(broken)('recusa a resposta quebrada: %s', (_, make) => {
     expect(() => parseAppDashboard(make(rawDashboard()))).toThrow(APP_DASHBOARD_INVALID);
@@ -380,6 +494,25 @@ describe('nukeMessagesByDay', () => {
       row('2026-11-02', null),
     ]);
     expect(days.size).toBe(0);
+  });
+
+  it('um acumulado escondido (o Nuke de menos de 5 casas no mês) dá um dia com valor, mas sem número', () => {
+    const days = nukeMessagesByDay([
+      row('2026-10-01', { chat: null }),
+      row('2026-10-02', { chat: null }),
+      row('2026-10-03', { chat: null }, true),
+      row('2026-10-04', { chat: null }),
+      row('2026-11-01', { photo: 1 }),
+      row('2026-11-02', { chat: null }),
+    ]);
+    expect([...days]).toEqual([
+      ['2026-10-01', null],
+      ['2026-10-02', null],
+      // 4/10 tem a véspera reconstruída: não há como saber.
+      ['2026-11-01', 0],
+      // O zero da véspera sai, mas o acumulado do dia está escondido.
+      ['2026-11-02', null],
+    ]);
   });
 
   it('uma queda (uso devolvido) conta zero', () => {
@@ -806,7 +939,7 @@ describe('dashboardView', () => {
       const after = (hours: number) => new Date(generated.getTime() + hours * 3_600_000);
       expect(view(rawDashboard(), generated).footer).toEqual({
         updated: `Atualizado hoje às ${time}.`,
-        notes: [APP_DASHBOARD_PRIVACY, APP_DASHBOARD_ACTIVITY_NOTE],
+        notes: [APP_DASHBOARD_PRIVACY, APP_DASHBOARD_SMALL_NOTE, APP_DASHBOARD_ACTIVITY_NOTE],
       });
       expect(view(rawDashboard(), after(24)).footer.updated).toBe(`Atualizado ontem às ${time}.`);
       const day = toISODate(generated);
@@ -816,9 +949,214 @@ describe('dashboardView', () => {
     });
   });
 
+  describe('números de menos de 5 casas ou pessoas', () => {
+    const hidden = () => view(withheldDashboard());
+
+    it('o topo: os totais exatos; as casas com 2 ou mais pessoas e o Nuke do mês, "menos de 5"', () => {
+      const stats = hidden().stats.items;
+      expect(stats.map(({ key, value, unit, detail }) => ({ key, value, unit, detail }))).toEqual([
+        { key: 'contas', value: '12', unit: null, detail: '+2 em 7 dias' },
+        { key: 'ativas', value: '6', unit: null, detail: '3 em 24 h · 9 em 30 dias' },
+        { key: 'casas', value: '6', unit: null, detail: 'Menos de 5 com 2 ou mais pessoas' },
+        { key: 'nuke', value: 'Menos de 5', unit: 'casas', detail: 'Mensagens sem número · mês passado 120' },
+      ]);
+      expect(stats[2].accessibilityLabel).toBe('Casas: 6. Menos de 5 com 2 ou mais pessoas.');
+      expect(stats[3].accessibilityLabel).toBe(
+        'Nuke no mês: menos de 5 casas usaram; as mensagens ficam sem número. Mês passado: 120.',
+      );
+      // O mês passado escondido, com o deste mês exato.
+      let raw = withValue(withheldDashboard(), 'ai.months', [
+        { month: '2026-09', kind: 'chat', uses: null, households: null },
+        { month: '2026-10', kind: 'chat', uses: 80, households: 6 },
+      ]);
+      raw = withValue(raw, 'daily', []);
+      const nuke = view(raw).stats.items[3];
+      expect(nuke.detail).toBe('6 casas · mês passado: menos de 5 casas');
+      expect(nuke.accessibilityLabel).toBe('Nuke no mês: 80 mensagens, de 6 casas. Mês passado: menos de 5 casas usaram.');
+    });
+
+    it('o Nuke: o mês escondido fica sem número, sem altura no gráfico e com o toco de "menos de 5"', () => {
+      const nuke = hidden().nuke;
+      expect(nuke.facts.map(({ label, value, detail }) => [label, value, detail])).toEqual([
+        ['Outubro, até agora', 'Menos de 5 casas usaram', 'O número de mensagens fica escondido.'],
+        ['Setembro', '120 mensagens', 'De 5 casas'],
+      ]);
+      expect(nuke.facts[0].accessibilityLabel).toBe(
+        'Outubro, até agora: Menos de 5 casas usaram. O número de mensagens fica escondido.',
+      );
+      expect(nuke.months.bars.slice(-2).map(({ key, value, short, withheld }) => [key, value, short, withheld])).toEqual([
+        ['2026-09', 120, '120', false],
+        ['2026-10', null, 'menos de 5 casas', true],
+      ]);
+      expect(nuke.months.bars.slice(0, 4).every((bar) => bar.value === 0 && !bar.withheld)).toBe(true);
+      expect(nuke.months.max).toBe(120);
+      expect(nuke.months.empty).toBeNull();
+      expect(nuke.months.note).toBe('Um mês sem número é um mês em que menos de 5 casas usaram o Nuke.');
+      expect(nuke.months.accessibilityLabel).toBe(
+        'Mensagens com o Nuke por mês. Maio: 0 mensagens; junho: 0 mensagens; julho: 0 mensagens; agosto: 0 mensagens; ' +
+          'setembro: 120 mensagens; outubro até agora: menos de 5 casas usaram. ' +
+          'Um mês sem número é um mês em que menos de 5 casas usaram o Nuke.',
+      );
+      // Só meses escondidos: não é "nenhuma mensagem".
+      const only = view(withValue(withheldDashboard(), 'ai.months', [{ month: '2026-10', kind: 'chat', uses: null, households: null }]));
+      expect(only.nuke.months.empty).toBeNull();
+      expect(only.nuke.months.max).toBe(0);
+    });
+
+    it('o Nuke por dia: os dias escondidos são tocos sem número, e o leitor de tela diz quantos', () => {
+      const perDay = hidden().nuke.perDay;
+      expect(perDay).not.toBeNull();
+      expect(perDay!.bars.slice(-3).map(({ key, value, withheld }) => [key, value, withheld])).toEqual([
+        ['2026-10-21', null, false],
+        ['2026-10-22', null, true],
+        ['2026-10-23', null, true],
+      ]);
+      expect(perDay!.max).toBe(0);
+      expect(perDay!.note).toBe(
+        'Um dia sem valor não tem a contagem dele ou a do dia anterior. ' +
+          'Um dia sem número é de um mês em que menos de 5 casas usaram o Nuke.',
+      );
+      expect(perDay!.accessibilityLabel).toBe(
+        'Mensagens com o Nuke por dia, de 24/09 a hoje. Hoje: sem número. 28 dias sem como saber. 2 dias sem número. ' +
+          'Um dia sem valor não tem a contagem dele ou a do dia anterior. ' +
+          'Um dia sem número é de um mês em que menos de 5 casas usaram o Nuke.',
+      );
+      // Os outros gráficos por dia nunca têm dia escondido.
+      expect(hidden().activity.chart.bars.some((bar) => bar.withheld)).toBe(false);
+      expect(hidden().signups.chart.bars.some((bar) => bar.withheld)).toBe(false);
+    });
+
+    it('a IA: o uso escondido sai como "menos de 5 de N casas", sem barra; o aviso de limite também', () => {
+      const ai = hidden().ai;
+      expect(ai.rows.map(({ key, value, detail, ratio, withheld }) => [key, value, detail, ratio, withheld])).toEqual([
+        ['chat', 'Menos de 5 de 6 casas', 'Uso sem número · limite de 300 por casa', 0, true],
+        ['photo', 'Menos de 5 de 6 casas', 'Uso sem número · limite de 100 por casa', 0, true],
+        ['menu', '0', '0 de 6 casas · limite de 20 por casa', 0, false],
+        ['nfce', '0', '0 de 6 casas · limite de 200 por casa', 0, false],
+        ['finance', '0', '0 de 6 casas · limite de 100 por casa', 0, false],
+        ['product', 'Menos de 5 de 6 casas', 'Uso sem número · limite de 50 por casa', 0, true],
+      ]);
+      expect(ai.rows[0].accessibilityLabel).toBe(
+        'Mensagens com o Nuke: menos de 5 de 6 casas neste mês. Uso sem número. Limite de 300 por casa.',
+      );
+      expect(ai.limitNote).toBe(
+        'No limite: menos de 5 casas em fotos de produto. Perto do limite: menos de 5 casas em mensagens com o Nuke.',
+      );
+      // Com menos de 5 casas no total, o todo também é pequeno: só "menos de 5 casas".
+      const few = view(withValue(withheldDashboard(), 'households.total', 3)).ai.rows[0];
+      expect(few.value).toBe('Menos de 5 casas');
+    });
+
+    it('as funções: as escondidas vêm depois das que saíram, na ordem do nome, sem barra e sem registros', () => {
+      const features = hidden().features;
+      expect(features.active.map(({ key, value, detail, ratio, withheld }) => [key, value, detail, ratio, withheld])).toEqual([
+        ['lista', '5 de 6 casas', '40 registros em 30 dias · 6 casas já usaram', 5 / 6, false],
+        ['tarefas', 'Menos de 5 de 6 casas', 'Registros sem número · 5 casas já usaram', 0, true],
+        ['notas', 'Menos de 5 de 6 casas', 'Registros sem número', 0, true],
+      ]);
+      expect(features.active[2].accessibilityLabel).toBe('Notas fiscais: menos de 5 de 6 casas em 30 dias. Registros sem número.');
+      expect(features.idle[0]).toMatchObject({
+        key: 'exames',
+        value: '0 de 6 casas',
+        detail: 'Menos de 5 casas já usaram, nenhuma em 30 dias',
+        ratio: 0,
+        withheld: false,
+      });
+      // A ordem entre as escondidas é a do nome, qualquer que seja o tamanho de verdade.
+      const raw = withValue(
+        withheldDashboard(),
+        'features',
+        APP_FEATURES.map((feature) => ({ key: feature.key, households: null, households_30d: null, events_30d: null })),
+      );
+      expect(view(raw).features.active.map((row) => row.label)).toEqual(
+        [...APP_FEATURES.map((feature) => feature.label)].sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      );
+    });
+
+    it('as notas por origem: escondidas, a frase diz o total da função "notas" quando ele saiu, sem número por origem', () => {
+      expect(hidden().features.receipts).toBe(
+        'As notas confirmadas nos últimos 30 dias vêm de menos de 5 casas: o número fica escondido.',
+      );
+      const raw = withValue(withheldDashboard(), 'features', [{ key: 'notas', households: 7, households_30d: 6, events_30d: 9 }]);
+      expect(view(raw).features.receipts).toBe(
+        '9 notas confirmadas nos últimos 30 dias, pelo QR code e por foto. ' +
+          'Quantas de cada jeito fica sem número: menos de 5 casas usaram algum deles.',
+      );
+    });
+
+    it('a entrada: sem casa e quem voltou saem como "menos de 5", sem porcentagem', () => {
+      const funnel = hidden().funnel;
+      expect(funnel.facts.map(({ key, value }) => [key, value])).toEqual([
+        ['sem-casa', 'Menos de 5 de 12 contas'],
+        ['voltaram', 'Menos de 5 de 10 contas'],
+        ['termos', '8 de 12 contas (67%)'],
+      ]);
+      expect(funnel.facts[0].accessibilityLabel).toBe(
+        'Contas sem casa: Menos de 5 de 12 contas. Criaram a conta e ainda não entraram em nenhuma casa.',
+      );
+      const old = dashboardView(parseAppDashboard(withheldDashboard()), { termsVersion: '2026-10-18', now: NOW });
+      expect(old.funnel.facts[2].value).toBe('Menos de 5 de 12 contas');
+      // Com menos de 5 contas no total, o todo também é pequeno.
+      const small = view(withValue(withheldDashboard(), 'accounts.total', 3)).funnel.facts[0];
+      expect(small.value).toBe('Menos de 5 contas');
+    });
+
+    it('os aparelhos: as escondidas depois, sem barra; a frase de navegador e app diz "menos de 5"', () => {
+      const devices = hidden().devices;
+      expect(devices.rows.map(({ key, value, ratio, withheld }) => [key, value, ratio, withheld])).toEqual([
+        ['android', '6 pessoas', 6 / 9, false],
+        ['computador', 'Menos de 5 de 9 pessoas', 0, true],
+        ['ios', 'Menos de 5 de 9 pessoas', 0, true],
+      ]);
+      expect(devices.rows[1].accessibilityLabel).toBe('Computador: Menos de 5 de 9 pessoas.');
+      expect(devices.clients).toBe('5 pessoas pelo navegador e menos de 5 pessoas pelo app instalado.');
+      const onlyHidden = view(withValue(withheldDashboard(), 'clients', [{ client: 'app', users: null }])).devices;
+      expect(onlyHidden.clients).toBe('Menos de 5 pessoas pelo app instalado.');
+    });
+
+    it('outros: avisos, consultor e preços compartilhados saem como "menos de 5"', () => {
+      expect(hidden().extras.facts.map(({ label, value, detail }) => [label, value, detail])).toEqual([
+        ['Avisos do navegador', 'Menos de 5 pessoas', 'Navegadores inscritos sem número'],
+        ['Consultor financeiro (beta)', 'Menos de 5 pessoas', 'Com o acesso liberado.'],
+        [
+          'Preços compartilhados',
+          'Menos de 5 casas',
+          'Mandaram notas lidas pelo app nas semanas que a base guarda. Os registros ficam sem número.',
+        ],
+      ]);
+      expect(hidden().extras.facts[0].accessibilityLabel).toBe(
+        'Avisos do navegador: Menos de 5 pessoas. Navegadores inscritos sem número.',
+      );
+    });
+
+    it('o rodapé explica o "menos de 5"', () => {
+      expect(APP_WITHHELD).toBe(`menos de ${APP_MIN_COUNT}`);
+      expect(hidden().footer.notes).toEqual([APP_DASHBOARD_PRIVACY, APP_DASHBOARD_SMALL_NOTE, APP_DASHBOARD_ACTIVITY_NOTE]);
+      expect(APP_DASHBOARD_SMALL_NOTE).toContain('menos de 5');
+    });
+
+    it('nenhum número de 1 a 4 aparece onde o servidor escondeu, e toda linha escondida diz "menos de 5"', () => {
+      const v = hidden();
+      const rows = [...v.ai.rows, ...v.features.active, ...v.features.idle, ...v.devices.rows];
+      expect(rows.filter((entry) => entry.withheld).length).toBeGreaterThan(0);
+      for (const row of rows.filter((entry) => entry.withheld)) {
+        expect(row.ratio).toBe(0);
+        expect(row.value).toMatch(/^Menos de 5/);
+        expect(row.accessibilityLabel).toMatch(/menos de 5/i);
+      }
+      for (const bar of [...v.nuke.months.bars, ...(v.nuke.perDay?.bars ?? [])].filter((entry) => entry.withheld)) {
+        expect(bar.value).toBeNull();
+      }
+      // Os números pequenos que o servidor mandaria antes: nenhum aparece (fora os totais da base, que são exatos: as
+      // pessoas ativas por dia, as contas novas).
+      const counted = [v.stats.items[2], v.stats.items[3], v.nuke.facts, v.nuke.months, v.ai, v.features, v.funnel, v.devices, v.extras];
+      for (const text of allTexts(counted)) expect(text).not.toMatch(/(^|[^\d.,/])[1-4] (casa|casas|pessoa|pessoas|conta|contas)\b/);
+    });
+  });
+
   it('nenhum texto diz "usuário", grita ou mostra um número quebrado', () => {
     const texts = (v: DashboardView) => allTexts(v);
-    for (const v of [view(), view(emptyDashboard())]) {
+    for (const v of [view(), view(emptyDashboard()), view(withheldDashboard())]) {
       for (const text of texts(v)) {
         expect(text).not.toMatch(/usu[aá]ri/i);
         expect(text).not.toContain('!');
@@ -829,28 +1167,86 @@ describe('dashboardView', () => {
   });
 });
 
+// As migrações em ordem. De cada função, vale a definição da última migração que a (re)cria.
+const dir = path.resolve(__dirname, '../../../supabase/migrations');
+const sources = readdirSync(dir)
+  .filter((name) => name.endsWith('.sql'))
+  .sort()
+  .map((name) => readFileSync(path.join(dir, name), 'utf8'));
+const quoted = (text: string) => [...text.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]);
+const sorted = (kinds: readonly string[]) => [...kinds].sort();
+
+/** O corpo da definição em vigor de public.<nome>(…): da última migração que a cria até o fim do $$. */
+function newestBody(name: string): string {
+  const created = new RegExp(`create\\s+(or\\s+replace\\s+)?function\\s+public\\.${name}\\s*\\(`, 'gi');
+  const sql = sources.filter((text) => new RegExp(created.source, 'i').test(text)).at(-1) ?? '';
+  const start = [...sql.matchAll(created)].at(-1)?.index ?? -1;
+  if (start < 0) throw new Error(`nenhuma migração cria public.${name}`);
+  return sql.slice(start, sql.indexOf('$$;', start));
+}
+
+/** Os argumentos de cada chamada de public.<nome>(…) num corpo, separados nas vírgulas de fora dos parênteses. */
+function callArguments(body: string, name: string): string[][] {
+  const calls: string[][] = [];
+  const head = new RegExp(`public\\.${name}\\s*\\(`, 'gi');
+  for (const match of body.matchAll(head)) {
+    let depth = 1;
+    let current = '';
+    const args: string[] = [];
+    for (let index = match.index! + match[0].length; index < body.length && depth > 0; index += 1) {
+      const char = body[index];
+      if (char === '(') depth += 1;
+      if (char === ')') depth -= 1;
+      if (depth === 0) break;
+      if (char === ',' && depth === 1) {
+        args.push(current.trim());
+        current = '';
+      } else current += char;
+    }
+    args.push(current.trim());
+    calls.push(args);
+  }
+  return calls;
+}
+
+describe('o mínimo do painel é o mesmo no banco e no app', () => {
+  // app_dashboard esconde (manda null) todo número de menos de v_min casas ou pessoas; o app escreve "menos de
+  // APP_MIN_COUNT". Os dois têm de ser o mesmo número, e toda regra do painel tem de usar o v_min, nunca um 5 solto.
+  const body = newestBody('app_dashboard');
+
+  it('o v_min de app_dashboard é APP_MIN_COUNT', () => {
+    const declared = /v_min\s+constant\s+integer\s*:=\s*(\d+)\s*;/i.exec(body);
+    expect(declared).not.toBeNull();
+    expect(Number(declared![1])).toBe(APP_MIN_COUNT);
+  });
+
+  it('toda chamada de app_shown_count passa o v_min, e ela esconde só o que não é zero', () => {
+    const calls = callArguments(body, 'app_shown_count');
+    // Contas, retenção, casas, fichas, IA por mês e no limite, funções, aparelhos, avisos, termos, beta e preços.
+    expect(calls.length).toBeGreaterThanOrEqual(17);
+    for (const args of calls) {
+      expect(args).toHaveLength(3);
+      expect(args[2]).toBe('v_min');
+    }
+    const rule = newestBody('app_shown_count').replace(/\s+/g, ' ');
+    expect(rule).toContain('case when p_value = 0 or p_from >= p_min then p_value end');
+  });
+
+  it('o uso da IA de cada dia e as notas por origem também comparam com o v_min', () => {
+    const flat = body.replace(/\s+/g, ' ');
+    expect(flat).toMatch(/\), 0\) >= v_min then e\.value/);
+    expect(flat).toContain('o.receipts > 0 and o.households < v_min');
+    // Nenhum número solto que pareça o mínimo: só o da declaração.
+    expect(flat.match(/(>=|<|>)\s*5\b/g)).toBeNull();
+  });
+});
+
 describe('os tipos de IA do painel são os que o banco conhece', () => {
   // As migrações em ordem. De cada função, vale a definição da última migração que a (re)cria; do check de
   // ai_usage, o último que alguma migração escreve. Os tipos estão escritos à mão nas duas funções do painel (a
   // lista ai_kinds de app_dashboard e o objeto de zeros de snapshot_app_stats): um tipo novo que entre no check,
   // em ai_limit e no app sem uma migração que recrie as duas faria o painel ficar sem o limite dele e o total do
   // dia sem o zero dele, como aconteceu com a foto de produto até 20261121013508_app_dashboard_product_kind.
-  const dir = path.resolve(__dirname, '../../../supabase/migrations');
-  const sources = readdirSync(dir)
-    .filter((name) => name.endsWith('.sql'))
-    .sort()
-    .map((name) => readFileSync(path.join(dir, name), 'utf8'));
-  const quoted = (text: string) => [...text.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]);
-  const sorted = (kinds: readonly string[]) => [...kinds].sort();
-
-  /** O corpo da definição em vigor de public.<nome>(…): da última migração que a cria até o fim do $$. */
-  function newestBody(name: string): string {
-    const created = new RegExp(`create\\s+(or\\s+replace\\s+)?function\\s+public\\.${name}\\s*\\(`, 'gi');
-    const sql = sources.filter((text) => new RegExp(created.source, 'i').test(text)).at(-1) ?? '';
-    const start = [...sql.matchAll(created)].at(-1)?.index ?? -1;
-    if (start < 0) throw new Error(`nenhuma migração cria public.${name}`);
-    return sql.slice(start, sql.indexOf('$$;', start));
-  }
 
   const checks = sources.flatMap((text) =>
     [...text.matchAll(/constraint\s+ai_usage_kind_check\s+check\s*\(\s*kind\s+in\s*\(([^)]*)\)\s*\)/gi)].map((match) =>

@@ -13490,7 +13490,8 @@ begin
   -- As peças internas e a foto do dia: ninguém do app.
   foreach f in array array[
     'public.snapshot_app_stats()', 'public.app_signals()', 'public.app_activity_users(timestamptz, timestamptz)',
-    'public.app_last_seen()', 'public.app_platform(text)', 'public.app_client(text)'
+    'public.app_last_seen()', 'public.app_platform(text)', 'public.app_client(text)',
+    'public.app_shown_count(bigint, bigint, integer)'
   ] loop
     assert not has_function_privilege('anon', f, 'execute'), 'anon cannot call ' || f;
     assert not has_function_privilege('authenticated', f, 'execute'), 'members cannot call ' || f;
@@ -13506,10 +13507,23 @@ begin
     assert (select prosecdef and proconfig = array['search_path=""'] from pg_proc where oid = f::regprocedure),
       f || ' is security definer with a fixed search_path';
   end loop;
-  foreach f in array array['public.app_platform(text)', 'public.app_client(text)'] loop
+  foreach f in array array['public.app_platform(text)', 'public.app_client(text)', 'public.app_shown_count(bigint, bigint, integer)'] loop
     assert (select provolatile = 'i' and not prosecdef and proconfig = array['search_path=""'] from pg_proc where oid = f::regprocedure),
       f || ' is immutable, runs as the caller, with a fixed search_path';
   end loop;
+
+  -- A regra do mínimo (20261208130300_app_dashboard_small_counts): o número sai quando é zero ou quando vem de pelo
+  -- menos 5 casas ou pessoas; senão, null. O grupo pode ser outro que o número (fichas de N casas, mensagens de N
+  -- casas).
+  assert public.app_shown_count(0, 0, 5) = 0, 'zero stays zero';
+  assert public.app_shown_count(0, 3, 5) = 0, 'zero stays zero, whatever the group';
+  assert public.app_shown_count(1, 1, 5) is null, 'one is withheld';
+  assert public.app_shown_count(4, 4, 5) is null, 'four is withheld';
+  assert public.app_shown_count(5, 5, 5) = 5, 'five comes out';
+  assert public.app_shown_count(1234, 1234, 5) = 1234, 'and every number above it';
+  assert public.app_shown_count(6, 2, 5) is null, 'six records of two households are withheld';
+  assert public.app_shown_count(3, 5, 5) = 3, 'three records of five households come out';
+  assert public.app_shown_count(7, 0, 5) is null, 'a use whose households are gone is withheld';
 
   -- A migração gravou os 30 dias antes dela (um piso) e o dia em que rodou.
   assert (
@@ -13647,10 +13661,12 @@ begin
     'accounts', 'active', 'ai', 'beta', 'clients', 'daily', 'features', 'generated_at', 'households', 'platforms', 'push',
     'receipt_sources', 'retention', 'shared_prices', 'signups', 'terms', 'today'
   ], 'the dashboard has exactly the agreed keys: ' || j::text;
-  assert j -> 'accounts' = '{"total": 1, "new_7d": 0, "new_30d": 0, "confirmed": 1, "in_household": 0}', 'one account: ' || (j -> 'accounts')::text;
+  -- Menos de 5: a conta confirmada e a sem casa (o total menos as em casa) ficam escondidas; o total é da base.
+  assert j -> 'accounts' = '{"total": 1, "new_7d": 0, "new_30d": 0, "confirmed": null, "in_household": null}', 'one account: ' || (j -> 'accounts')::text;
   assert j -> 'active' = '{"d1": 0, "d7": 0, "d30": 0}', 'nobody active';
   assert j -> 'retention' = '{"eligible": 1, "returned": 0}', 'without a signal she did not come back';
-  assert j -> 'households' = '{"total": 0, "shared": 0, "members": 0, "people_without_app": 0, "pets": 0, "new_30d": 0}', 'no household';
+  -- As pessoas nas casas (zero) dariam a sem casa ao lado do total de contas: escondidas com ela.
+  assert j -> 'households' = '{"total": 0, "shared": 0, "members": null, "people_without_app": 0, "pets": 0, "new_30d": 0}', 'no household';
   assert jsonb_array_length(j -> 'signups') = 30 and (select bool_and((e ->> 'count')::int = 0) from jsonb_array_elements(j -> 'signups') e),
     'thirty days, every one with zero';
   assert j -> 'signups' -> 29 ->> 'day' = to_char(today, 'YYYY-MM-DD') and j -> 'signups' -> 0 ->> 'day' = to_char(today - 29, 'YYYY-MM-DD'),
@@ -13909,54 +13925,63 @@ begin
   assert j ->> 'generated_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$', 'generated_at in UTC: ' || (j ->> 'generated_at');
   assert (j ->> 'generated_at')::timestamptz = date_trunc('second', now()), 'generated now';
   assert j ->> 'today' = to_char(today, 'YYYY-MM-DD'), 'today in São Paulo';
-  assert j -> 'accounts' = '{"total": 5, "new_7d": 1, "new_30d": 3, "confirmed": 4, "in_household": 4}', 'accounts: ' || (j -> 'accounts')::text;
+  -- Os totais da base saem exatos; todo número de menos de 5 casas ou pessoas vem null (zero continua zero). Aqui:
+  -- 4 contas confirmadas, 1 sem casa (as em casa ficam escondidas junto, senão a diferença daria a sem casa).
+  assert j -> 'accounts' = '{"total": 5, "new_7d": 1, "new_30d": 3, "confirmed": null, "in_household": null}', 'accounts: ' || (j -> 'accounts')::text;
   assert j -> 'active' = '{"d1": 3, "d7": 4, "d30": 5}', 'active: Ana, Beto, Dani in a day; Fabi in a week; Caio in a month: ' || (j -> 'active')::text;
-  assert j -> 'retention' = '{"eligible": 4, "returned": 3}', 'Caio never came back after his first day: ' || (j -> 'retention')::text;
-  assert j -> 'households' = '{"total": 2, "shared": 1, "members": 4, "people_without_app": 1, "pets": 1, "new_30d": 1}',
-    'households: ' || (j -> 'households')::text;
+  assert j -> 'retention' = '{"eligible": 4, "returned": null}', 'three came back, fewer than 5: ' || (j -> 'retention')::text;
+  -- As pessoas nas casas (4) também: 5 contas menos 4 daria a sem casa, e 4 menos 2 casas, o teto das com 2 ou mais.
+  assert j -> 'households' = '{"total": 2, "shared": null, "members": null, "people_without_app": null, "pets": null, "new_30d": 1}',
+    'one shared household, one child of one household, one pet of one household: withheld: ' || (j -> 'households')::text;
   assert j -> 'signups' = (
     select jsonb_agg(jsonb_build_object('day', to_char(today - n, 'YYYY-MM-DD'), 'count', case when n in (2, 10, 20) then 1 else 0 end) order by n desc)
     from generate_series(0, 29) as n
   ), 'one account 2, 10 and 20 days ago (São Paulo days), every other day with zero: ' || (j -> 'signups')::text;
   assert j -> 'daily' = jsonb_build_array(
     jsonb_build_object('day', to_char(today - 30, 'YYYY-MM-DD'), 'accounts', 1, 'active_users', 1, 'households', 1, 'ai', '{}'::jsonb, 'backfilled', true),
+    -- O uso guardado do dia: cada tipo de menos de 5 casas no mês vem null; o zero sai.
     jsonb_build_object('day', to_char(today, 'YYYY-MM-DD'), 'accounts', 5, 'active_users', 2 + beto_today, 'households', 2,
-      'ai', '{"chat": 244, "photo": 164, "menu": 39, "nfce": 0, "finance": 0, "product": 90}'::jsonb, 'backfilled', false)
+      'ai', '{"chat": null, "photo": null, "menu": null, "nfce": 0, "finance": 0, "product": null}'::jsonb, 'backfilled', false)
   ), 'the 30 days plus the day before, oldest first: ' || (j -> 'daily')::text;
   assert j -> 'ai' ->> 'month' = this_month, 'the AI month';
+  -- Uma ou duas casas em cada mês e tipo: o uso e as casas ficam escondidos; o tipo sem uso sai zero.
   assert j -> 'ai' -> 'months' = jsonb_build_array(
-    jsonb_build_object('month', last_month, 'kind', 'chat', 'uses', 7, 'households', 1),
-    jsonb_build_object('month', this_month, 'kind', 'chat', 'uses', 244, 'households', 2),
-    jsonb_build_object('month', this_month, 'kind', 'menu', 'uses', 39, 'households', 2),
+    jsonb_build_object('month', last_month, 'kind', 'chat', 'uses', null, 'households', null),
+    jsonb_build_object('month', this_month, 'kind', 'chat', 'uses', null, 'households', null),
+    jsonb_build_object('month', this_month, 'kind', 'menu', 'uses', null, 'households', null),
     jsonb_build_object('month', this_month, 'kind', 'nfce', 'uses', 0, 'households', 0),
-    jsonb_build_object('month', this_month, 'kind', 'photo', 'uses', 164, 'households', 2),
-    jsonb_build_object('month', this_month, 'kind', 'product', 'uses', 90, 'households', 2)
+    jsonb_build_object('month', this_month, 'kind', 'photo', 'uses', null, 'households', null),
+    jsonb_build_object('month', this_month, 'kind', 'product', 'uses', null, 'households', null)
   ), 'six months by month and kind, without the older one: ' || (j -> 'ai' -> 'months')::text;
-  assert j -> 'ai' -> 'near_limit' = '[{"kind": "chat", "households": 1}, {"kind": "photo", "households": 1}, {"kind": "menu", "households": 1}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": 1}]',
-    'near the limit from 80%: ' || (j -> 'ai' -> 'near_limit')::text;
-  assert j -> 'ai' -> 'at_limit' = '[{"kind": "chat", "households": 0}, {"kind": "photo", "households": 0}, {"kind": "menu", "households": 1}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": 1}]',
+  assert j -> 'ai' -> 'near_limit' = '[{"kind": "chat", "households": null}, {"kind": "photo", "households": null}, {"kind": "menu", "households": null}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": null}]',
+    'near the limit from 80%, one household each: withheld: ' || (j -> 'ai' -> 'near_limit')::text;
+  assert j -> 'ai' -> 'at_limit' = '[{"kind": "chat", "households": 0}, {"kind": "photo", "households": 0}, {"kind": "menu", "households": null}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": null}]',
     'at the limit: ' || (j -> 'ai' -> 'at_limit')::text;
+  -- A lista, as notas e as tarefas, de uma ou duas casas: escondidas, também os registros.
   assert j -> 'features' = (
     select jsonb_agg(jsonb_build_object(
         'key', f.key,
-        'households', case f.key when 'lista' then 2 when 'notas' then 2 when 'tarefas' then 2 else 0 end,
-        'households_30d', case f.key when 'lista' then 1 when 'notas' then 1 when 'tarefas' then 1 else 0 end,
-        'events_30d', case f.key when 'lista' then 2 when 'notas' then 1 when 'tarefas' then 1 else 0 end
+        'households', case when f.key in ('lista', 'notas', 'tarefas') then null else 0 end,
+        'households_30d', case when f.key in ('lista', 'notas', 'tarefas') then null else 0 end,
+        'events_30d', case when f.key in ('lista', 'notas', 'tarefas') then null else 0 end
       ) order by f.pos)
     from unnest(array[
       'lista', 'notas', 'despensa', 'gastos', 'contas', 'orcamento', 'remedios', 'consultas', 'exames', 'vacinas',
       'tarefas', 'compromissos', 'cardapio', 'suprimentos', 'aparelhos', 'documentos', 'prestadores', 'treinos', 'dieta'
     ]) with ordinality as f (key, pos)
   ), 'features in the agreed order: ' || (j -> 'features')::text;
-  assert j -> 'receipt_sources' = '[{"source": "qrcode", "receipts_30d": 0}, {"source": "ai", "receipts_30d": 1}, {"source": "manual", "receipts_30d": 0}]',
-    'confirmed receipts of 30 days by source: ' || (j -> 'receipt_sources')::text;
-  assert j -> 'platforms' = '[{"platform": "ios", "users": 2}, {"platform": "android", "users": 1}, {"platform": "computador", "users": 1}]',
-    'Ana counts on the computer and on the iPhone; her old Android, the deleted and the anonymous account do not: ' || (j -> 'platforms')::text;
-  assert j -> 'clients' = '[{"client": "navegador", "users": 3}, {"client": "app", "users": 1}]', 'clients: ' || (j -> 'clients')::text;
-  assert j -> 'push' = '{"subscriptions": 3, "users": 2}', 'push: ' || (j -> 'push')::text;
-  assert j -> 'terms' = '[{"version": "2026-10-22", "users": 2}, {"version": "2026-10-20", "users": 1}]', 'terms, newest first: ' || (j -> 'terms')::text;
-  assert j -> 'beta' = '[{"feature": "finance", "users": 1}]', 'beta: ' || (j -> 'beta')::text;
-  assert j -> 'shared_prices' = '{"rows": 1}', 'shared prices: only the count';
+  assert j -> 'receipt_sources' = '[{"source": "qrcode", "receipts_30d": 0}, {"source": "ai", "receipts_30d": null}, {"source": "manual", "receipts_30d": 0}]',
+    'confirmed receipts of 30 days by source, one household: withheld: ' || (j -> 'receipt_sources')::text;
+  -- Ana conta no computador e no iPhone; o Android velho dela, a conta apagada e a anônima, não. Todos de menos de 5
+  -- pessoas: escondidos, e na ordem do nome (a ordem não diz o tamanho).
+  assert j -> 'platforms' = '[{"platform": "android", "users": null}, {"platform": "computador", "users": null}, {"platform": "ios", "users": null}]',
+    'platforms: ' || (j -> 'platforms')::text;
+  assert j -> 'clients' = '[{"client": "app", "users": null}, {"client": "navegador", "users": null}]', 'clients: ' || (j -> 'clients')::text;
+  assert j -> 'push' = '{"subscriptions": null, "users": null}', 'push, two people: ' || (j -> 'push')::text;
+  assert j -> 'terms' = '[{"version": "2026-10-22", "users": null}, {"version": "2026-10-20", "users": null}]', 'terms, newest first: ' || (j -> 'terms')::text;
+  assert j -> 'beta' = '[{"feature": "finance", "users": null}]', 'beta: ' || (j -> 'beta')::text;
+  -- A linha dos preços compartilhados: só uma casa confirmou uma nota lida pelo app (as únicas que escrevem nela).
+  assert j -> 'shared_prices' = '{"rows": null}', 'shared prices: the count, withheld: ' || (j -> 'shared_prices')::text;
   -- Só totais: nenhum id, e-mail ou nome.
   assert j::text !~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'no uuid in the dashboard';
   assert position('@' in j::text) = 0, 'no e-mail in the dashboard';
@@ -14050,6 +14075,169 @@ begin
   assert s.ai_month = '{"chat": 245, "photo": 164, "menu": 39, "nfce": 0, "finance": 0, "product": 0}',
     'the kinds without use this month stay at zero beside the sums: ' || s.ai_month::text;
 end $$;
+
+-- Com 5 casas ou pessoas ou mais, o número sai exato; abaixo disso, continua escondido. Quatro pessoas novas (de
+-- 15 dias atrás, de volta agora), cada uma com a casa dela, e Caio entra na casa da Ana.
+reset role;
+insert into auth.users (id, email, created_at, email_confirmed_at, last_sign_in_at) values
+  ('00000000-0000-0000-0000-0000000004b1', 'gabi@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now()),
+  ('00000000-0000-0000-0000-0000000004b2', 'hugo@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now()),
+  ('00000000-0000-0000-0000-0000000004b3', 'iara@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now()),
+  ('00000000-0000-0000-0000-0000000004b4', 'joao@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now());
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b1', true) \gset
+select (public.create_household('Casa da Gabi', 'Gabi')).id as adm_h3 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b2', true) \gset
+select (public.create_household('Casa do Hugo', 'Hugo')).id as adm_h4 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b3', true) \gset
+select (public.create_household('Casa da Iara', 'Iara')).id as adm_h5 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b4', true) \gset
+select (public.create_household('Casa do João', 'João')).id as adm_h6 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a3', true) \gset
+select public.join_household(:'adm_invite', 'Caio') \gset
+reset role;
+select set_config('request.jwt.claim.sub', '', true) \gset
+select set_config('test.adm_new', concat_ws(',', :'adm_h3', :'adm_h4', :'adm_h5', :'adm_h6'), true) \gset
+do $$
+declare
+  h1 uuid := current_setting('test.adm_h1')::uuid;
+  h2 uuid := current_setting('test.adm_h2')::uuid;
+  news uuid[] := string_to_array(current_setting('test.adm_new'), ',')::uuid[];
+  newcomers uuid[] := array[
+    '00000000-0000-0000-0000-0000000004b1', '00000000-0000-0000-0000-0000000004b2',
+    '00000000-0000-0000-0000-0000000004b3', '00000000-0000-0000-0000-0000000004b4'
+  ]::uuid[];
+  h uuid;
+  u uuid;
+  list_id uuid;
+begin
+  assert cardinality(news) = 4, 'four new households';
+  -- Mais quatro crianças sem o app na casa da Ana e uma na da Dani: 6 fichas de 2 casas, que continuam escondidas.
+  insert into public.people (household_id, name) values (h1, 'Téo'), (h1, 'Nina'), (h1, 'Bia'), (h1, 'Léo'), (h2, 'Mel');
+  -- Um pet na casa da Ana e um em cada casa nova: 6 pets de 6 casas, exatos.
+  insert into public.people (household_id, name, kind) select x, 'Pet', 'pet' from unnest(array[h1] || news) as x;
+  -- Cada casa nova põe um item na lista, confirma uma nota por foto e uma pelo QR code e manda uma mensagem ao Nuke;
+  -- a Ana, mais uma nota pelo QR code. Cinco casas por origem: as origens saem.
+  foreach h in array news loop
+    insert into public.shopping_lists (household_id, name) values (h, 'Mercado') returning id into list_id;
+    insert into public.shopping_list_items (household_id, list_id, name) values (h, list_id, 'Arroz');
+    insert into public.receipts (household_id, status, source, total) values (h, 'confirmed', 'ai', 10), (h, 'confirmed', 'qrcode', 12);
+    insert into public.ai_usage (household_id, month, kind, count) values (h, public.ai_month(), 'chat', 1);
+  end loop;
+  insert into public.receipts (household_id, status, source, total) values (h1, 'confirmed', 'qrcode', 15);
+  -- Cinco pessoas no Android pelo navegador (as novas e o Caio).
+  foreach u in array newcomers || '00000000-0000-0000-0000-0000000004a3'::uuid loop
+    insert into auth.sessions (user_id, created_at, updated_at, user_agent) values
+      (u, now() - interval '1 hour', now() - interval '1 hour',
+       'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Mobile Safari/537.36');
+  end loop;
+  -- Três delas com os avisos do navegador e os termos atuais: 5 pessoas em cada, com a Ana e o Beto.
+  insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+  select x.person, 'https://fcm.googleapis.com/fcm/send/painel-novo-' || x.n, 'k', 'a'
+  from unnest(newcomers[1:3]) with ordinality as x (person, n);
+  insert into public.terms_acceptances (user_id, version) select x.person, '2026-10-22' from unnest(newcomers[1:3]) as x (person);
+end $$;
+select public.snapshot_app_stats() \gset
+
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+  today date := (now() at time zone 'America/Sao_Paulo')::date;
+  this_month text := to_char(now() at time zone 'America/Sao_Paulo', 'YYYY-MM');
+  last_month text := to_char(date_trunc('month', (now() at time zone 'America/Sao_Paulo')::date::timestamp) - interval '1 month', 'YYYY-MM');
+begin
+  -- 9 contas (Gil e Eli apagadas, a anônima fora): nenhuma sem casa, então as em casa saem. 8 confirmadas, mas
+  -- elas dariam a 1 sem confirmar (o Caio): escondidas.
+  assert j -> 'accounts' = '{"total": 9, "new_7d": 1, "new_30d": 7, "confirmed": null, "in_household": 9}', 'accounts: ' || (j -> 'accounts')::text;
+  assert j -> 'retention' = '{"eligible": 8, "returned": 8}', 'eight came back: ' || (j -> 'retention')::text;
+  -- Seis casas; 6 pets de 6 casas saem; 6 crianças de 2 casas, não; uma casa só com 2 ou mais pessoas, também não, e
+  -- nem as 9 pessoas nas casas, que menos as 6 casas dariam um teto para ela.
+  assert j -> 'households' = '{"total": 6, "shared": null, "members": null, "people_without_app": null, "pets": 6, "new_30d": 5}',
+    'households: ' || (j -> 'households')::text;
+  -- O Nuke deste mês, de 6 casas, sai: no mês e no uso guardado de hoje. O mês passado (1 casa) e os outros tipos
+  -- (2 casas), não.
+  assert j -> 'ai' -> 'months' @> jsonb_build_array(jsonb_build_object('month', this_month, 'kind', 'chat', 'uses', 249, 'households', 6)),
+    'this month''s Nuke, six households: ' || (j -> 'ai' -> 'months')::text;
+  assert j -> 'ai' -> 'months' @> jsonb_build_array(jsonb_build_object('month', last_month, 'kind', 'chat', 'uses', null, 'households', null)),
+    'last month''s Nuke, one household: ' || (j -> 'ai' -> 'months')::text;
+  assert (select e -> 'ai' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today, 'YYYY-MM-DD'))
+    = '{"chat": 249, "photo": null, "menu": null, "nfce": 0, "finance": 0, "product": 0}',
+    'today''s stored use: ' || (j -> 'daily')::text;
+  assert j -> 'ai' -> 'near_limit' -> 0 = '{"kind": "chat", "households": null}', 'one household near the Nuke''s limit: withheld';
+  -- A lista e as notas, de 5 casas em 30 dias, saem com os registros; as tarefas (1 casa), não.
+  assert (select e from jsonb_array_elements(j -> 'features') e where e ->> 'key' = 'lista')
+    = '{"key": "lista", "households": 6, "households_30d": 5, "events_30d": 6}', 'the list: ' || (j -> 'features')::text;
+  assert (select e from jsonb_array_elements(j -> 'features') e where e ->> 'key' = 'notas')
+    = '{"key": "notas", "households": 6, "households_30d": 5, "events_30d": 10}', 'the receipts: ' || (j -> 'features')::text;
+  assert (select e from jsonb_array_elements(j -> 'features') e where e ->> 'key' = 'tarefas')
+    = '{"key": "tarefas", "households": null, "households_30d": null, "events_30d": null}', 'the chores: ' || (j -> 'features')::text;
+  -- Cinco casas em cada origem: todas saem, e somam as notas da função.
+  assert j -> 'receipt_sources' = '[{"source": "qrcode", "receipts_30d": 5}, {"source": "ai", "receipts_30d": 5}, {"source": "manual", "receipts_30d": 0}]',
+    'receipt sources: ' || (j -> 'receipt_sources')::text;
+  -- O Android (5 pessoas) sai e vem antes; o computador e o iPhone, escondidos, na ordem do nome.
+  assert j -> 'platforms' = '[{"platform": "android", "users": 5}, {"platform": "computador", "users": null}, {"platform": "ios", "users": null}]',
+    'platforms: ' || (j -> 'platforms')::text;
+  assert j -> 'clients' = '[{"client": "navegador", "users": 7}, {"client": "app", "users": null}]', 'clients: ' || (j -> 'clients')::text;
+  assert j -> 'push' = '{"subscriptions": 6, "users": 5}', 'push: ' || (j -> 'push')::text;
+  assert j -> 'terms' = '[{"version": "2026-10-22", "users": 5}, {"version": "2026-10-20", "users": null}]', 'terms: ' || (j -> 'terms')::text;
+  assert j -> 'beta' = '[{"feature": "finance", "users": null}]', 'beta, one person: ' || (j -> 'beta')::text;
+  -- Cinco casas confirmaram nota lida pelo app: a contagem dos preços compartilhados sai.
+  assert j -> 'shared_prices' = '{"rows": 1}', 'shared prices: ' || (j -> 'shared_prices')::text;
+  -- Continua só com totais: nenhum id, e-mail ou nome.
+  assert j::text !~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'no uuid in the dashboard';
+  assert position('@' in j::text) = 0, 'no e-mail in the dashboard';
+  assert j::text !~ '(Ana|Beto|Dani|Gabi|Hugo|Iara|João|Lia|Rex|Pet|Casa|MERCADO|ARROZ)', 'no name of a person, household, store or item';
+end $$;
+
+-- As pessoas nas casas (uma vez por casa de cada uma) saem só quando não dão de volta nenhum número escondido: nem as
+-- sem casa, nem um teto para as casas com 2 ou mais pessoas, nem as casas a mais de quem tem mais de uma. Beto,
+-- Fabi, Dani e Caio entram cada um numa casa nova: 5 casas com 2 ou mais pessoas, mas 4 casas a mais (13 pessoas
+-- nas casas, 9 contas em alguma casa), e elas continuam escondidas.
+reset role;
+do $$
+declare
+  news uuid[] := string_to_array(current_setting('test.adm_new'), ',')::uuid[];
+begin
+  insert into public.household_members (household_id, user_id, display_name) values
+    (news[1], '00000000-0000-0000-0000-0000000004a2', 'Beto'),
+    (news[2], '00000000-0000-0000-0000-0000000004a7', 'Fabi'),
+    (news[3], '00000000-0000-0000-0000-0000000004a4', 'Dani'),
+    (news[4], '00000000-0000-0000-0000-0000000004a3', 'Caio');
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+begin
+  assert j -> 'accounts' -> 'in_household' = '9', 'nine accounts in a household: ' || (j -> 'accounts')::text;
+  assert j -> 'households' = '{"total": 6, "shared": 5, "members": null, "people_without_app": null, "pets": 6, "new_30d": 5}',
+    'five shared households come out; the people in the households, minus the nine accounts, would give four extra houses: '
+      || (j -> 'households')::text;
+end $$;
+-- Mais uma: Gabi entra na casa da Dani. 6 casas com 2 ou mais pessoas, 5 casas a mais: as 14 pessoas nas casas saem.
+-- E o Caio confirma o e-mail: as 9 confirmadas saem (nenhuma sem confirmar).
+reset role;
+do $$
+begin
+  insert into public.household_members (household_id, user_id, display_name)
+  values (current_setting('test.adm_h2')::uuid, '00000000-0000-0000-0000-0000000004b1', 'Gabi');
+  update auth.users set email_confirmed_at = now() where id = '00000000-0000-0000-0000-0000000004a3';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+begin
+  assert j -> 'households' = '{"total": 6, "shared": 6, "members": 14, "people_without_app": null, "pets": 6, "new_30d": 5}',
+    'nothing small to give back: the people in the households come out: ' || (j -> 'households')::text;
+  assert j -> 'accounts' = '{"total": 9, "new_7d": 1, "new_30d": 7, "confirmed": 9, "in_household": 9}',
+    'every account confirmed: the count comes out: ' || (j -> 'accounts')::text;
+end $$;
+reset role;
 rollback;
 
 do $$
