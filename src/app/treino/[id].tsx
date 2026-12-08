@@ -24,6 +24,7 @@ import {
   type Exercise,
   type WorkoutSession,
 } from '@/domain/health';
+import { runSteps, START_WORKOUT, startLabel } from '@/domain/workoutRun';
 import { FieldsModal, orNull } from '@/features/health/FieldsModal';
 import { PhotoStrip } from '@/features/PhotoStrip';
 import { useHousehold } from '@/lib/auth';
@@ -130,6 +131,10 @@ function WorkoutPlanView({ plan }: { plan: WorkoutPlan }) {
 
       {sessions.map((session, sessionIndex) => {
         const done = doneToday.has(session.name);
+        const isToday = todays.includes(session.name);
+        // "Iniciar treino" (domain/workoutRun): na ficha ativa, no treino que tem exercícios. O de hoje é o botão
+        // principal; com ele na tela, "Marcar feito hoje" passa a secundário (o fim do treino já marca).
+        const canStart = plan.status === 'active' && runSteps(session).length > 0;
         return (
           <Section
             key={`${sessionIndex}-${session.name}`}
@@ -143,7 +148,7 @@ function WorkoutPlanView({ plan }: { plan: WorkoutPlan }) {
             }>
             <Row style={styles.wrap}>
               {session.weekdays.length ? <Badge label={describeWeekdays(session.weekdays)} /> : null}
-              {todays.includes(session.name) ? <Badge label="Hoje" tone="primary" /> : null}
+              {isToday ? <Badge label="Hoje" tone="primary" /> : null}
             </Row>
             {session.exercises.length ? (
               <ListCard>
@@ -156,6 +161,15 @@ function WorkoutPlanView({ plan }: { plan: WorkoutPlan }) {
                   />
                 ))}
               </ListCard>
+            ) : null}
+            {canStart ? (
+              <Button
+                title={START_WORKOUT}
+                accessibilityLabel={startLabel(session.name)}
+                icon="play"
+                variant={isToday ? 'primary' : 'secondary'}
+                onPress={() => router.push({ pathname: '/treinar/[id]', params: { id: plan.id, sessao: session.name } })}
+              />
             ) : null}
             <Row>
               <Button
@@ -170,7 +184,7 @@ function WorkoutPlanView({ plan }: { plan: WorkoutPlan }) {
                 <Button
                   title={done ? 'Feito hoje' : 'Marcar feito hoje'}
                   icon={done ? 'check-circle' : 'check'}
-                  variant={done ? 'secondary' : 'primary'}
+                  variant={done || canStart ? 'secondary' : 'primary'}
                   compact
                   onPress={() =>
                     toggle.mutate({ planId: plan.id, sessionName: session.name, date: today, done: !done }, { onError })

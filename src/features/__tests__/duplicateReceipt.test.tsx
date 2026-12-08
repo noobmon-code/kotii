@@ -55,6 +55,8 @@ jest.mock('expo-camera', () => ({
 jest.mock('@/lib/barcodeReader', () => ({ prepareBarcodeReader: async () => undefined }));
 jest.mock('@/lib/auth', () => ({ useAuth: () => ({ session: { user: { id: 'u1' } } }), useHouseholdId: () => 'h1' }));
 jest.mock('@/lib/session', () => ({ endSessionIfGone: async () => false }));
+// O Kotii beta com o Jev tem os testes dele (receiptScreen, jevMatch): aqui, sem a liberação.
+jest.mock('@/data/jevMatch', () => ({ useJevAllowed: () => false, useJevMatches: () => ({ data: undefined }) }));
 jest.mock('expo-image', () => ({ Image: () => null }));
 jest.mock('expo-image-manipulator', () => ({ ImageManipulator: {}, SaveFormat: {} }));
 jest.mock('expo-image-picker', () => ({}));

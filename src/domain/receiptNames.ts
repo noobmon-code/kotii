@@ -162,6 +162,25 @@ const plainWords = (name: string) =>
     .split(/[^a-z0-9]+/)
     .filter((word) => word.length > 1 && !/\d/.test(word) && !PACKAGING.has(word) && !LOOSE_UNITS.has(word));
 
+/** As palavras de um nome lido da nota, para conferir a marca (sem tamanho, embalagem nem unidade). */
+export const lineWords = (name: string): string[] => plainWords(name);
+
+/**
+ * As palavras da marca de um produto da casa ("italac" em "Leite Integral Italac 1L"): null quando o nome não diz
+ * marca nenhuma; vazia quando não deu para separá-la do item (uma abreviação no nome).
+ */
+export function productBrandWords(name: string, category: string): string[] | null {
+  const generic = genericItem(name, category);
+  if (!generic.branded) return null;
+  const itemWords = new Set(plainWords(generic.name));
+  return plainWords(name).filter((word) => !itemWords.has(word));
+}
+
+/** A linha tem a palavra, inteira ou abreviada como na nota (o começo dela, com 4 letras ou mais). */
+export function lineHasWord(line: readonly string[], word: string): boolean {
+  return line.some((other) => other === word || (other.length >= 4 && word.startsWith(other)));
+}
+
 /**
  * O produto da casa que é o mesmo item do nome lido ("QJO MUSS FAT" e "Queijo Mussarela Fatiado"), quando a casa tem
  * um só desse item (genericItem: o mesmo item e o mesmo tipo; dois produtos do item, como duas marcas de arroz, não
@@ -177,15 +196,12 @@ export function sameItemProduct(name: string, category: string, byItem: Products
   const [product] = found;
   const sizes = [nameSizes(name).sizes, nameSizes(product.name).sizes];
   if (sizes[0].length && sizes[1].length && !sameSizes(sizes[0], sizes[1])) return null;
-  const generic = genericItem(product.name, product.category);
-  if (generic.branded) {
-    const itemWords = new Set(plainWords(generic.name));
-    const brand = plainWords(product.name).filter((word) => !itemWords.has(word));
+  const brand = productBrandWords(product.name, product.category);
+  if (brand) {
     // O nome do produto não deu para separar do item (uma abreviação nele): sem saber a marca, nada.
     if (!brand.length) return null;
-    const line = plainWords(name);
-    const has = (word: string) => line.some((other) => other === word || (other.length >= 4 && word.startsWith(other)));
-    if (!brand.every(has)) return null;
+    const line = lineWords(name);
+    if (!brand.every((word) => lineHasWord(line, word))) return null;
   }
   return {
     name: product.name,

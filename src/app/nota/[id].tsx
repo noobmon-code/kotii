@@ -40,6 +40,7 @@ import {
   type ReceiptCorrection,
   type StoreChoice,
 } from '@/data/receipts';
+import { useJevAllowed, useJevMatches } from '@/data/jevMatch';
 import { joinNames, receiptPantryRepeats } from '@/domain/cartPantry';
 import { CATEGORIES, getCategory } from '@/domain/categories';
 import { COMMON_ITEMS } from '@/domain/commonItems';
@@ -48,6 +49,7 @@ import { DESKTOP_PANEL_SIDE_WIDTH } from '@/domain/desktop';
 import { duplicateReceiptNotice, findDuplicateReceipt } from '@/domain/duplicateReceipt';
 import { receiptSavedText } from '@/domain/finishPurchase';
 import { repeatFreezeFailedText, repeatFreezes, type FreezeDays, type RepeatFreeze } from '@/domain/freezer';
+import { jevLines, jevSuggestion } from '@/domain/jevMatch';
 import {
   applyListChoices,
   forgottenLinks,
@@ -401,6 +403,16 @@ export default function ReceiptScreen() {
 
   // Os produtos da casa por item sem a marca: a sugestão do mesmo item, quando a casa tem um só dele (domain/receiptNames).
   const sameItems = useMemo(() => productsByItem(products.data ?? []), [products.data]);
+  // Kotii beta com o Jev (só com a liberação 'jev', domain/jevMatch): as linhas do rascunho que chegaram sem produto da
+  // casa vão ao Jev, e a escolha dele vira a sugestão do item que as regras do app deixaram sem nenhuma.
+  const jevAllowed = useJevAllowed();
+  const jevInput = useMemo(() => {
+    const data = receiptQuery.data;
+    if (!jevAllowed || !data || data.receipt.status !== 'draft' || !products.data) return null;
+    return jevLines(data.items, products.data);
+  }, [jevAllowed, receiptQuery.data, products.data]);
+  const jev = useJevMatches(id, jevInput);
+  const jevByItem = useMemo(() => new Map((jev.data ?? []).map((match) => [match.itemId, match])), [jev.data]);
   // Os itens que o "Usar as N sugestões" mudou: o "Desfazer" deles fica no cartão de cima, com o foco.
   const [bulkUsed, setBulkUsed] = useState<string[]>([]);
   const bulkUseRef = useRef<View>(null);
@@ -457,13 +469,15 @@ export default function ReceiptScreen() {
 
   const resolvedItems = new Map(items.map((item) => [item.id, resolveItem(item, overrides[item.id], catalog, purchasedOn, freezer)]));
   // Na revisão, a sugestão de cada produto novo cujo nome a pessoa não decidiu (domain/receiptNames): o nome que a
-  // casa já usa e cabe nele, ou o único produto da casa do mesmo item. O item mostra a dele; com duas ou mais, o
+  // casa já usa e cabe nele, ou o único produto da casa do mesmo item; sem nenhum, a escolha do Jev (beta). O item mostra a dele; com duas ou mais, o
   // cartão de cima usa todas de uma vez.
   const suggestions = new Map<string, SimilarName>();
   for (const item of isDraft ? items : []) {
     const resolved = resolvedItems.get(item.id)!;
     if (resolved.product.kind !== 'new' || keptNames[item.id] === resolved.productName) continue;
-    const similar = receiptNameSuggestion(resolved.product.name, resolved.category, houseNames, sameItems);
+    const similar =
+      receiptNameSuggestion(resolved.product.name, resolved.category, houseNames, sameItems) ??
+      jevSuggestion(jevByItem.get(item.id), catalog, item, resolved.category);
     if (similar) suggestions.set(item.id, similar);
   }
   // Os itens que o "Usar as N sugestões" mudou e que ainda estão como ele deixou (cada um pode ter sido desfeito).

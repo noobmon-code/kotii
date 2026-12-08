@@ -38,6 +38,11 @@ export interface SimilarName extends NameCandidate {
    * Lata 350ml": parecidos, mas outra coisa.
    */
   confident: boolean;
+  /**
+   * A sugestão veio do Jev (Kotii beta, domain/jevMatch): a probabilidade que ele deu, de 0 a 1. Sem isto, veio das
+   * regras do app.
+   */
+  jev?: number;
 }
 
 // Ligam palavras sem dizer o que é o item. "Sem" não entra: muda o item.
@@ -973,7 +978,13 @@ export function existingNameLabel(existing: Pick<NameCandidate, 'name' | 'source
 }
 
 /** A frase que apresenta a sugestão no item da nota. */
-export function similarNameHint(similar: Pick<SimilarName, 'closeness' | 'productId' | 'listItemIds'>): string {
+/** A frase da sugestão do Jev (Kotii beta), com a certeza dele: "O Jev (beta) acha que é este produto (95%):". */
+export function jevHint(probability: number): string {
+  return `O Jev (beta) acha que é este produto (${Math.round(probability * 100)}%):`;
+}
+
+export function similarNameHint(similar: Pick<SimilarName, 'closeness' | 'productId' | 'listItemIds' | 'jev'>): string {
+  if (similar.jev != null) return jevHint(similar.jev);
   const same = similar.closeness === 'igual';
   if (similar.productId) return same ? 'A casa já tem este produto:' : 'A casa já tem um produto parecido:';
   // Usar o nome do item da lista marca o item para sair dela.
