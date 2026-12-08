@@ -16334,5 +16334,334 @@ begin
   assert to_regclass('public.household_market_list') is not null, 'and the table is still there';
 end $$;
 
+-- ---------------------------------------------------------------------------
+\echo '• Mercado: o CPF do MEI sai do nome que a casa guarda (stores e receipt_reads), e o nome guardado e o padrão seguem como antes'
+-- Lia compra no mercadinho de um MEI cuja razão social traz o CPF, e lê as notas dele pelo QR code e pela foto.
+\set user_cpf1 '00000000-0000-0000-0000-00000000c9f1'
+reset role;
+insert into auth.users (id) values (:'user_cpf1');
+
+do $$
+declare
+  fn text;
+  who text;
+begin
+  -- A limpeza e os dois gatilhos não são de ninguém de fora: a casa grava o mercado, e o gatilho (do dono do banco)
+  -- chama a limpeza.
+  foreach fn in array array['public.name_without_cpf(text)', 'public.stores_clean_cpf()', 'public.receipt_reads_clean_cpf()'] loop
+    foreach who in array array['public', 'anon', 'authenticated'] loop
+      assert not has_function_privilege(who, fn, 'execute'), format('%s cannot execute %s', who, fn);
+    end loop;
+    assert (select proconfig from pg_proc where oid = fn::regprocedure) = array['search_path=""'], format('%s has an empty search_path', fn);
+  end loop;
+  assert (select prosecdef from pg_proc where oid = 'public.stores_clean_cpf()'::regprocedure)
+    and (select prosecdef from pg_proc where oid = 'public.receipt_reads_clean_cpf()'::regprocedure),
+    'the triggers run as the owner (the household cannot call the cleaning itself)';
+  assert (select provolatile = 'i' and proisstrict and not prosecdef from pg_proc where oid = 'public.name_without_cpf(text)'::regprocedure),
+    'the cleaning is immutable, strict and runs as whoever calls it';
+  assert not has_function_privilege('authenticated', 'public.shared_store_name(text, text)', 'execute'),
+    'shared_store_name keeps its privileges';
+  -- O gatilho novo roda antes do que guarda o nome da nota: os dois são "before", e a ordem é a do nome.
+  assert (select array_agg(t.tgname::text order by t.tgname) from pg_trigger t
+            where t.tgrelid = 'public.stores'::regclass and not t.tgisinternal)
+    = array['stores_clean_cpf', 'stores_keep_printed_name'], 'the cleaning runs first';
+  assert (select bool_and((t.tgtype & 2) <> 0 and (t.tgtype & 1) <> 0) from pg_trigger t
+            where t.tgrelid = 'public.stores'::regclass and not t.tgisinternal),
+    'both are before-row triggers';
+  assert exists (select 1 from pg_trigger t where t.tgrelid = 'public.receipt_reads'::regclass and t.tgname = 'receipt_reads_clean_cpf'),
+    'and receipt_reads has its own';
+end $$;
+
+-- Os casos que o app e as funções também conferem (src/domain/storeNameCpf.ts e o espelho): um teste do app falha
+-- se esta lista não for a de supabase/functions/_shared/storeNameCpf.cases.json.
+do $$
+declare
+  r record;
+  cnpj constant text := '66777888000199';
+begin
+  for r in select * from (values
+    -- storeNameCpf.cases.json: início
+    ('JOAO DA SILVA 12345678901', 'JOAO DA SILVA'),
+    ('MARIA DE SOUZA 123.456.789-01', 'MARIA DE SOUZA'),
+    ('12345678901 ANA LIMA', 'ANA LIMA'),
+    ('MERCADINHO DA ANA - CPF: 123.456.789-01', 'MERCADINHO DA ANA'),
+    ('JOSE  123456789-01  PEREIRA ME', 'JOSE PEREIRA ME'),
+    ('123.456.789-01', ''),
+    ('CPF 12345678901 -', ''),
+    ('(123.456.789-01)', ''),
+    ('cpf: 12345678901', ''),
+    ('ATACADAO 11222333000181', 'ATACADAO 11222333000181'),
+    ('ATACADAO 11.222.333/0001-81', 'ATACADAO 11.222.333/0001-81'),
+    ('ATACADAO 11 222 333 0001 81', 'ATACADAO 11 222 333 0001 81'),
+    ('LOJA 1234567890', 'LOJA 1234567890'),
+    ('LOJA 1234567890123', 'LOJA 1234567890123'),
+    ('LOJA (11) 98765-4321', 'LOJA (11) 98765-4321'),
+    ('JOSE PEREIRA 123.456.789.01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123 456 789 01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123456789 01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA CPF 123.456.789/01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123.456.789 - 01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123-456-789-01', 'JOSE PEREIRA'),
+    ('JOAO DA SILVA (12345678901)', 'JOAO DA SILVA'),
+    ('JOAO DA SILVA (CPF 123.456.789-01)', 'JOAO DA SILVA'),
+    ('JOAO DA SILVA [123.456.789-01] ME', 'JOAO DA SILVA ME'),
+    ('JOAO (FILIAL) 12345678901', 'JOAO (FILIAL)'),
+    ('JOAO CPF12345678901', 'JOAO'),
+    ('JOAOCPF 12345678901', 'JOAOCPF'),
+    ('JOÃOCPF 12345678901', 'JOÃOCPF'),
+    ('Zé da esquina CPF 12345678901', 'Zé da esquina'),
+    ('Mercearia São João cpf 123.456.789-01', 'Mercearia São João'),
+    ('JOÃO 12345678901 AÇOUGUE', 'JOÃO AÇOUGUE'),
+    ('Ç 12345678901', 'Ç'),
+    ('CPF/CNPJ 12345678901 MERCADO', 'CPF/CNPJ MERCADO'),
+    ('LOJA 123 456 789 12345678901 01', 'LOJA'),
+    ('JOAO 12345678901 E MARIA 98765432100', 'JOAO E MARIA'),
+    ('SUPER BOM ( )', 'SUPER BOM ( )'),
+    ('CNPJ 66777888000199', 'CNPJ 66777888000199'),
+    ('  SUPER   BOM LTDA.  ', '  SUPER   BOM LTDA.  '),
+    ('Mercado Bom', 'Mercado Bom'),
+    ('', ''),
+    ('   ', '   ')
+
+    -- storeNameCpf.cases.json: fim
+  ) as c (name, clean) loop
+    assert public.name_without_cpf(r.name) = r.clean,
+      format('%L is %L, not %L', r.name, r.clean, public.name_without_cpf(r.name));
+    assert public.name_without_cpf(r.clean) = r.clean, format('cleaning %L again changes nothing', r.clean);
+    -- A base comum: o mesmo nome, aparado e com até 120 letras; sem nome, o "CNPJ ...".
+    assert public.shared_store_name(r.name, cnpj) = coalesce(nullif(trim(r.clean), ''), 'CNPJ ' || cnpj),
+      format('shared_store_name(%L) is the same cleaning', r.name);
+  end loop;
+  assert public.name_without_cpf(null) is null, 'no name stays no name';
+  -- O que muda em shared_store_name: o segundo CPF que a primeira limpeza juntava também sai.
+  assert public.shared_store_name('LOJA 123 456 789 12345678901 01', cnpj) = 'LOJA', 'a CPF made of what was left also goes';
+  -- O resto dela é como era (os casos do bloco de 20261020120000 continuam valendo lá em cima).
+  assert public.shared_store_name(repeat('ABCDEFGHI ', 11) || '123.456.789-01 FIM', cnpj) = repeat('ABCDEFGHI ', 11) || 'FIM',
+    'the CPF still goes before the cut at 120 characters';
+  assert public.shared_store_name(null, cnpj) = 'CNPJ ' || cnpj, 'no name: the placeholder';
+end $$;
+
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_cpf1', false) \gset
+select set_config('test.cpf_house', (public.create_household('Casa da Lia', 'Lia')).id::text, false) \gset
+
+-- O mercado da nota, como a casa (o app) o grava pela API.
+do $$
+declare
+  s uuid;
+begin
+  insert into public.stores (name, cnpj) values ('JOAO DA SILVA 123.456.789-01', '90111222000101') returning id into s;
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = s)
+    = 'JOAO DA SILVA / - / nota', 'the store of the note is saved without the CPF';
+  perform set_config('test.cpf_store', s::text, false);
+
+  -- Sem nada além do CPF: o "CNPJ ..." que o app põe no mercado sem nome, ou, sem CNPJ, "Mercado".
+  insert into public.stores (name, cnpj) values ('CPF 123.456.789-01', '90111222000102') returning id into s;
+  assert (select name from public.stores where id = s) = 'CNPJ 90111222000102', 'only a CPF: the CNPJ placeholder';
+  insert into public.stores (name) values ('(123.456.789-01)') returning id into s;
+  assert (select name from public.stores where id = s) = 'Mercado', 'only a CPF and no CNPJ: "Mercado"';
+  -- O mercado digitado na revisão ("Criar"), sem CNPJ.
+  insert into public.stores (name) values ('Feira da Rosa CPF 98765432100') returning id into s;
+  assert (select name from public.stores where id = s) = 'Feira da Rosa', 'a typed store name loses the CPF too';
+  -- O nome sem CPF fica como veio, com os espaços dele.
+  insert into public.stores (name, address) values ('  Mercado  Bom ', 'Rua 12345678901') returning id into s;
+  assert (select name || '|' || address from public.stores where id = s) = '  Mercado  Bom |Rua 12345678901',
+    'a name without a CPF is not touched (nor is any other column)';
+  -- O nome em branco continua recusado: não vira "Mercado".
+  begin
+    insert into public.stores (name) values ('   ');
+    raise exception 'a blank name was accepted';
+  exception when check_violation then
+    null;
+  end;
+  begin
+    insert into public.stores (name) values (null);
+    raise exception 'a null name was accepted';
+  exception when not_null_violation then
+    null;
+  end;
+  -- O nome da nota não se grava direto, com CPF ou sem.
+  insert into public.stores (name, cnpj, printed_name) values ('Outro', '90111222000103', 'MARIA 12345678901') returning id into s;
+  assert (select printed_name from public.stores where id = s) is null, 'a new store has no printed name of its own';
+
+  -- A casa renomeia: o nome da nota guardado já vem sem CPF.
+  s := current_setting('test.cpf_store')::uuid;
+  update public.stores set name = 'Zé da esquina CPF 12345678901' where id = s;
+  assert (select name || ' / ' || printed_name || ' / ' || named_by from public.stores where id = s)
+    = 'Zé da esquina / JOAO DA SILVA / casa', 'a rename loses the CPF and keeps the printed name without it';
+  update public.stores set printed_name = 'Forjado 12345678901' where id = s;
+  assert (select printed_name from public.stores where id = s) = 'JOAO DA SILVA', 'the printed name is still not written directly';
+  -- Voltar ao nome da nota, digitado com o CPF: o gatilho do nome guardado já o recebe limpo e vê que é o da nota.
+  update public.stores set name = 'JOAO DA SILVA 123.456.789-01' where id = s;
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = s)
+    = 'JOAO DA SILVA / - / nota', 'going back to the note name, typed with the CPF, is going back to the note';
+end $$;
+
+-- O nome padrão do CNPJ (a Receita ou a moderação) segue igual: o nome da nota guardado é o limpo, e tirar o padrão
+-- devolve o mercado a ele.
+reset role;
+insert into public.store_names (cnpj, name, source, reviewed_at) values
+  ('90111222000104', 'Mercadinho do João', 'revisao', now()),
+  ('90111222000105', 'Feira do Zé', 'revisao', now())
+  on conflict (cnpj) do update set name = excluded.name, source = excluded.source, reviewed_at = excluded.reviewed_at;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_cpf1', false) \gset
+do $$
+declare
+  s uuid;
+begin
+  insert into public.stores (name, cnpj) values ('JOAO DA SILVA 12345678901', '90111222000104') returning id into s;
+  assert (select name || ' / ' || printed_name || ' / ' || named_by from public.stores where id = s)
+    = 'Mercadinho do João / JOAO DA SILVA / padrao', 'the standard name, with the note name kept without the CPF';
+  perform set_config('test.cpf_std', s::text, false);
+  insert into public.stores (name, cnpj) values ('CPF 12345678901', '90111222000105') returning id into s;
+  assert (select name || ' / ' || printed_name || ' / ' || named_by from public.stores where id = s)
+    = 'Feira do Zé / CNPJ 90111222000105 / padrao', 'a note with only a CPF is a note without a name';
+  perform set_config('test.cpf_std2', s::text, false);
+end $$;
+reset role;
+do $$
+begin
+  update public.store_names set name = null where cnpj in ('90111222000104', '90111222000105');
+  perform public.apply_store_name('90111222000104');
+  perform public.apply_store_name('90111222000105');
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_std')::uuid)
+    = 'JOAO DA SILVA / - / nota', 'without the standard name, back to the note name, without the CPF';
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_std2')::uuid)
+    = 'CNPJ 90111222000105 / - / nota', 'or to the CNPJ placeholder';
+end $$;
+
+-- A leitura do servidor, como as funções a gravam (com a chave secreta).
+set role service_role;
+do $$
+declare
+  hh constant uuid := current_setting('test.cpf_house')::uuid;
+  r uuid;
+begin
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'qrcode', '90111222000101', 'JOAO DA SILVA 123.456.789-01', '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) = 'JOAO DA SILVA', 'the read keeps the name without the CPF';
+  update public.receipt_reads set store_name = 'MARIA CPF: 98765432100' where id = r;
+  assert (select store_name from public.receipt_reads where id = r) = 'MARIA', 'also on an update';
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'ai', '90111222000101', '123.456.789-01', '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) is null, 'only a CPF: no name';
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'ai', '90111222000101', 'DROGARIA SAO JOAO 12345678901', '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) = 'DROGARIA SAO JOAO', 'a pharmacy is still a pharmacy';
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'ai', '90111222000101', null, '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) is null, 'no name stays no name';
+  delete from public.receipt_reads where household_id = hh;
+end $$;
+reset role;
+
+-- A limpeza única: a migração aplicada de novo, sobre nomes com CPF gravados como antes dela (sem os gatilhos
+-- novos), e tudo desfeito no fim.
+begin;
+drop trigger stores_clean_cpf on public.stores;
+drop trigger receipt_reads_clean_cpf on public.receipt_reads;
+drop function public.stores_clean_cpf(), public.receipt_reads_clean_cpf(), public.name_without_cpf(text);
+do $$
+declare
+  hh constant uuid := current_setting('test.cpf_house')::uuid;
+  today constant date := (now() at time zone 'America/Sao_Paulo')::date;
+  s uuid;
+begin
+  -- Do jeito que o app de antes gravava: o nome da nota inteiro; renomeado pela casa, o nome da nota guardado.
+  insert into public.stores (household_id, name, cnpj) values (hh, 'JOAO DA SILVA 12345678901', '90111222000111') returning id into s;
+  perform set_config('test.cpf_old_nota', s::text, false);
+  insert into public.stores (household_id, name, cnpj) values (hh, 'MARIA 123.456.789-01', '90111222000112') returning id into s;
+  update public.stores set name = 'Mercadinho da Maria' where id = s;
+  perform set_config('test.cpf_old_casa', s::text, false);
+  -- A casa tinha tirado o CPF à mão: o nome da nota, limpo, fica igual ao nome.
+  insert into public.stores (household_id, name, cnpj) values (hh, 'ANA LIMA 12345678901', '90111222000113') returning id into s;
+  update public.stores set name = 'ANA LIMA' where id = s;
+  perform set_config('test.cpf_old_hand', s::text, false);
+  -- O mesmo, num CNPJ com outro nome padrão: a casa escolheu o da nota, e continua 'casa'.
+  insert into public.store_names (cnpj, name, source, reviewed_at) values ('90111222000114', 'Empório da Ana', 'revisao', now());
+  insert into public.stores (household_id, name, cnpj) values (hh, 'ANA LIMA 12345678901', '90111222000114') returning id into s;
+  update public.stores set name = 'ANA LIMA' where id = s;
+  perform set_config('test.cpf_old_hand_std', s::text, false);
+  -- Seguindo o nome padrão, com o nome da nota guardado.
+  insert into public.store_names (cnpj, name, source, reviewed_at) values ('90111222000115', 'Empório', 'revisao', now());
+  insert into public.stores (household_id, name, cnpj) values (hh, 'ANA 12345678901', '90111222000115') returning id into s;
+  perform set_config('test.cpf_old_std', s::text, false);
+  -- Só o CPF, com e sem CNPJ, e só o CPF no nome da nota guardado.
+  insert into public.stores (household_id, name, cnpj) values (hh, '12345678901', '90111222000116') returning id into s;
+  perform set_config('test.cpf_old_only', s::text, false);
+  insert into public.stores (household_id, name) values (hh, '123.456.789-01') returning id into s;
+  perform set_config('test.cpf_old_only_nocnpj', s::text, false);
+  insert into public.stores (household_id, name, cnpj) values (hh, '12345678901', '90111222000117') returning id into s;
+  update public.stores set name = 'Feira' where id = s;
+  perform set_config('test.cpf_old_only_printed', s::text, false);
+  -- Sem CPF: não muda.
+  insert into public.stores (household_id, name, cnpj) values (hh, 'SUPER  BOM LTDA', '90111222000118') returning id into s;
+  update public.stores set name = 'Super Bom' where id = s;
+  perform set_config('test.cpf_old_clean', s::text, false);
+
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines) values
+    (hh, 'qrcode', '90111222000111', 'JOAO DA SILVA 12345678901', '[]'),
+    (hh, 'ai', '90111222000116', '12345678901', '[]'),
+    (hh, 'ai', '90111222000118', 'SUPER  BOM LTDA', '[]');
+
+  -- Na base comum, o que sobrava da limpeza de antes quando havia dois CPFs.
+  truncate public.shared_prices;
+  insert into public.shared_prices (store_cnpj, store_uf, store_name, item_key, unit, seen_on, unit_price, visible_on) values
+    ('90111222000111', '35', 'LOJA 123 456 789 01', 'ARROZ', 'un', today - 9, 20.00, today - 8),
+    ('90111222000118', '35', 'ATACADAO 11222333000181', 'CAFE', 'un', today - 9, 18.00, today - 8),
+    ('90111222000116', null, 'CNPJ 90111222000116', 'LEITE', 'un', today - 9, 4.00, today - 8);
+end $$;
+\ir ../../supabase/migrations/20261208130100_store_names_without_cpf.sql
+do $$
+declare
+  hh constant uuid := current_setting('test.cpf_house')::uuid;
+  today constant date := (now() at time zone 'America/Sao_Paulo')::date;
+  shown text;
+begin
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_nota')::uuid);
+  assert shown = 'JOAO DA SILVA / - / nota', 'the store of the note: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_casa')::uuid);
+  assert shown = 'Mercadinho da Maria / MARIA / casa', 'a store the household renamed keeps its name and the printed one without the CPF: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_hand')::uuid);
+  assert shown = 'ANA LIMA / - / nota', 'the printed name that became the name is the note name again: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_hand_std')::uuid);
+  assert shown = 'ANA LIMA / - / casa', 'with another standard name, the household chose the note name: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_std')::uuid);
+  assert shown = 'Empório / ANA / padrao', 'a store that follows the standard name keeps it: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_only')::uuid);
+  assert shown = 'CNPJ 90111222000116 / - / nota', 'only a CPF: the CNPJ placeholder: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_only_nocnpj')::uuid);
+  assert shown = 'Mercado / - / nota', 'only a CPF and no CNPJ: "Mercado": ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_only_printed')::uuid);
+  assert shown = 'Feira / CNPJ 90111222000117 / casa', 'a printed name with only a CPF: the note had no name: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_clean')::uuid);
+  assert shown = 'Super Bom / SUPER  BOM LTDA / casa', 'a store without a CPF is not touched: ' || shown;
+  assert not exists (
+    select 1 from public.stores s
+      where s.household_id = hh
+        and (s.name ~ '(^|[^0-9])[0-9]{3}[.]?[0-9]{3}[.]?[0-9]{3}-?[0-9]{2}([^0-9]|$)'
+          or s.printed_name ~ '(^|[^0-9])[0-9]{3}[.]?[0-9]{3}[.]?[0-9]{3}-?[0-9]{2}([^0-9]|$)')
+  ), 'no CPF left in the stores';
+
+  assert (select array_agg(coalesce(store_name, '-') order by store_cnpj) from public.receipt_reads where household_id = hh)
+    = array['JOAO DA SILVA', '-', 'SUPER  BOM LTDA'], 'the reads lose the CPF too, and only a CPF is no name';
+
+  assert (select array_agg(store_name || ' | ' || visible_on order by item_key) from public.shared_prices)
+    = array['LOJA | ' || (today - 8), 'ATACADAO 11222333000181 | ' || (today - 8), 'CNPJ 90111222000116 | ' || (today - 8)],
+    'the shared base loses the CPF that the first cleaning left, and nothing else changes';
+
+  assert (select array_agg(t.tgname::text order by t.tgname) from pg_trigger t
+            where t.tgrelid = 'public.stores'::regclass and not t.tgisinternal and t.tgenabled = 'O')
+    = array['stores_clean_cpf', 'stores_keep_printed_name'], 'the printed name trigger is enabled again';
+end $$;
+rollback;
+
+do $$
+begin
+  assert exists (select 1 from pg_trigger where tgname = 'stores_clean_cpf'), 'the rollback brought the triggers back';
+  assert not exists (select 1 from public.stores where cnpj = '90111222000111'), 'and left none of the old stores';
+end $$;
+
 \echo 'OK — todos os testes do banco passaram'
 

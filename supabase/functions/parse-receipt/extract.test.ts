@@ -639,6 +639,18 @@ Deno.test('storeWithName: a loja renomeada pela casa é achada também pelo nome
   assertEquals(storeWithName(stores, 'Outro'), undefined);
 });
 
+Deno.test('cleanReceipt: o nome do mercado sai sem o CPF que a razão social do MEI traz; só o CPF não é nome', () => {
+  const named = (store_name: string | null) => cleanReceipt({ ...base, store_name }, new Set(), new Map()).storeName;
+  assertEquals(named('JOAO DA SILVA 12345678901'), 'JOAO DA SILVA');
+  assertEquals(named(' JOAO DA SILVA - CPF: 123.456.789-01 '), 'JOAO DA SILVA');
+  assertEquals(named('123.456.789-01'), null);
+  assertEquals(named('CPF 12345678901'), null);
+  // O CNPJ fica: é da empresa, e o banco o tira do nome só quando é um CPF.
+  assertEquals(named('MERCADO BOM 11.222.333/0001-81'), 'MERCADO BOM 11.222.333/0001-81');
+  // Sem CPF, como sempre: só as pontas aparadas (o espaço do meio fica, a loja sem CNPJ é achada pelo nome guardado).
+  assertEquals(named(' SUPER  BOM '), 'SUPER  BOM');
+});
+
 Deno.test('isMissingColumn: só a coluna que falta, pelo nome inteiro', () => {
   assertEquals(isMissingColumn({ code: '42703', message: 'column stores.printed_name does not exist' }, 'printed_name'), true);
   assertEquals(isMissingColumn({ code: 'PGRST204', message: "Could not find the 'printed_name' column" }, 'printed_name'), true);
