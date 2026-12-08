@@ -11,11 +11,6 @@ export const UNITS = ['un', 'kg', 'g', 'l', 'ml'] as const;
 
 export const ExtractedReceiptSchema = z.object({
   is_receipt: z.boolean(),
-  // Alguma imagem mostra o CPF de alguém (o do consumidor, inteiro ou mascarado, ou o do dono no nome do mercado): as
-  // fotos saem do bucket logo depois da leitura, e a nota nasce sem elas (photosAfterRead). Obrigatório no schema
-  // enviado, sem default (a saída estrita recusa "default"); o modelo que o esquece, ou manda outra coisa que não um
-  // booleano, vale true: na dúvida, a foto é apagada.
-  shows_cpf: z.preprocess((value) => (typeof value === 'boolean' ? value : true), z.boolean()),
   store_name: z.string().nullable(),
   cnpj: z.string().nullable(),
   address: z.string().nullable(),
@@ -100,9 +95,9 @@ export const SYSTEM = `Você lê notas fiscais de compra brasileiras (NFC-e, cup
 
 /**
  * Até 6 imagens por nota: a nota comprida, fotografada em partes, e os prints da página da Sefaz (o topo, a lista
- * de itens em até quatro telas e o rodapé). A primeira vai em receipts.image_path e as outras em
- * extra_image_paths, que o banco limita a 5: passar de 6 pede uma migração antes do deploy. O app tem o mesmo
- * limite (src/domain/receiptPhotos.ts; um teste do app confere este número e o do banco).
+ * de itens em até quatro telas e o rodapé). A nota não guarda as fotos (saem do bucket logo depois da leitura),
+ * mas as colunas que as guardavam, receipts.image_path e extra_image_paths (no máximo 5), seguem com o mesmo
+ * limite. O app tem o mesmo limite (src/domain/receiptPhotos.ts; um teste do app confere este número e o do banco).
  */
 export const MAX_PHOTOS = 6;
 
@@ -125,25 +120,6 @@ export function imagePathsError(paths: unknown[], householdId: string): { error:
   return null;
 }
 
-/** O que a linha da nota guarda das fotos (receipts.image_path e extra_image_paths) e o que sai do bucket agora. */
-export interface PhotosAfterRead {
-  row: { image_path: string | null; extra_image_paths: string[] };
-  /** As fotos a apagar do bucket "receipts" logo depois da leitura, antes de gravar a nota ou de recusá-la. */
-  remove: string[];
-}
-
-/**
- * As fotos depois da leitura. A que mostra o CPF de alguém (shows_cpf) não fica nem no rascunho: todas saem do
- * bucket na hora, também quando a leitura não vira nota, e a nota nasce sem foto. As outras ficam no rascunho, a
- * primeira em image_path e as demais, em ordem, em extra_image_paths, só até a confirmação: o banco tira da nota
- * confirmada a referência às fotos (receipts_forget_photos), e a varredura de hora em hora apaga o arquivo que
- * nenhuma nota aponta (receipt_photos_to_forget).
- */
-export function photosAfterRead(paths: readonly string[], showsCpf: boolean): PhotosAfterRead {
-  if (showsCpf || !paths.length) return { row: { image_path: null, extra_image_paths: [] }, remove: [...paths] };
-  return { row: { image_path: paths[0], extra_image_paths: paths.slice(1) }, remove: [] };
-}
-
 export function instructions(catalog: CatalogProduct[], photos = 1): string {
   const catalogText = catalog.length
     ? catalog.map((p) => `${p.id} | ${p.name}`).join('\n')
@@ -156,7 +132,6 @@ export function instructions(catalog: CatalogProduct[], photos = 1): string {
 ${parts}
 - A imagem pode ser a foto do papel ou um print da página de consulta da NFC-e no site da Sefaz (com o nome do mercado, os itens, os totais ou a chave de acesso). Os dois são a nota de compra: leia o print como leria o papel. Um print com só uma parte da nota (só os itens, só o topo ou só o rodapé) também é nota: leia o que estiver nele e deixe null o que não aparecer.
 - Na página da Sefaz, cada item costuma vir com "Qtde.", "UN", "Vl. Unit." e "Vl. Total": use esses valores. Ignore os dados do consumidor (CPF, nome), os botões e os textos do site.
-- shows_cpf: true quando alguma imagem mostra um CPF, de qualquer pessoa: o do consumidor ("CPF do consumidor", "CPF na nota"), inteiro ou mascarado (como ***.456.789-**), ou o CPF que vem no nome ou no topo do mercado (o MEI cuja razão social traz o nome e o CPF do dono). Não copie o número em lugar nenhum: só diga se ele aparece. Nenhum CPF em nenhuma imagem: false. Na dúvida, true.
 - No print, a coluna da direita (o "Vl. Total") pode sair cortada na borda da tela. Número cortado, com algum dígito faltando ou pela metade, é ilegível: null. Nunca complete o número.
 - items: um por produto, na ordem impressa. Não inclua descontos gerais, troco, formas de pagamento nem tributos.
 - Desconto de um item específico entra no total_price dele (valor líquido), também quando vem impresso numa linha separada logo abaixo do item; a linha do desconto não vira item.

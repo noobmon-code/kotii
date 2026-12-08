@@ -278,19 +278,20 @@ describe('termos de uso', () => {
   });
 
   it('guardar menos (08/12/2026) é mudança de texto: a versão muda, e o aviso não volta', () => {
-    // As fotos das notas saem depois da revisão, o CPF sai do nome do mercado, as idas ao mercado expiram e o painel e a
+    // As fotos das notas saem logo depois da leitura, o CPF sai do nome do mercado, as idas ao mercado expiram e o painel e a
     // moderação não mostram números de menos de 5 casas: o app passa a guardar e a mostrar menos, nada novo.
     expect(TERMS_VERSION).toBe('2026-12-08');
     expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
     expect(termsNotice(['2026-11-24'])).toBeNull();
     const stored = section('O que o app guarda e para quê');
     expect(stored).toContain('o nome do mercado sem o CPF que a nota de um microempreendedor às vezes traz nele');
-    expect(stored).toContain('A foto de uma nota fiscal sai de lá depois que a nota é confirmada ou descartada, ou logo depois da leitura, quando mostra o CPF de alguém.');
+    expect(stored).toContain('A foto de uma nota fiscal sai de lá logo depois que a IA a lê: a nota não guarda foto.');
     expect(stored).toContain('qualquer outro número que vem de menos de 5 casas ou pessoas aparece para ele só como “menos de 5”');
     // Os totais da base ficam exatos de propósito (app_dashboard): os termos não prometem esconder esses.
     expect(stored).toContain('Ficam exatos só os totais da base (quantas contas e casas existem, quantas são novas, também por dia, quantas pessoas abriram o app em cada dia e nos últimos dias e quantas mensagens o Nuke recebeu em cada dia)');
     const ai = section('Inteligência artificial');
-    expect(ai).toContain('a de uma nota fiscal, só enquanto a nota é rascunho: descartada a nota, ela é apagada na hora, e confirmada, na limpeza que roda de hora em hora; e nem isso quando a IA vê nela o CPF de alguém');
+    expect(ai).toContain('a de uma nota fiscal é apagada logo depois da leitura, e o rascunho fica só com o que a IA leu)');
+    expect(ai).not.toContain('enquanto a nota é rascunho');
     expect(ai).not.toContain('(a foto fica guardada)');
     const reminders = section('Avisos');
     expect(reminders).toContain('Não há histórico de idas: uma vez por dia, o servidor apaga sozinho a ida que já passou de 7 dias');

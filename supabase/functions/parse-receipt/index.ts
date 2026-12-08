@@ -30,11 +30,10 @@
 // ela achou conta na cota das fotos: assim nenhuma chamada à IA sai de graça. Com a cota de produto no fim, o
 // 'any' pula a classificação e lê como nota. Com `access_key` o pedido é sempre de nota, e `classify` não vale.
 //
-// As fotos da nota não ficam depois de lidas. A IA diz se alguma imagem mostra o CPF de alguém (shows_cpf): aí
-// elas saem do bucket logo depois da leitura, e a nota nasce sem foto (photosAfterRead). As outras ficam só no
-// rascunho, para a revisão: o banco tira as referências da nota confirmada (receipts_forget_photos), e a
-// varredura de hora em hora (leave-household, modo drain) apaga o arquivo que nenhuma nota aponta. Se a remoção
-// daqui falha, a mesma varredura o pega.
+// As fotos não ficam (decisão do dono, 2026-12-08): baixadas para a leitura, saem do bucket na hora, com CPF ou
+// sem, e a nota nasce sem foto. O banco tira de qualquer nota a referência a foto (receipts_forget_photos), e a
+// varredura de hora em hora (leave-household, modo drain) apaga o arquivo que sobrou: o da remoção daqui que
+// falhou, o da leitura que parou antes de baixar as fotos.
 // Secrets: ANTHROPIC_API_KEY ou OPENROUTER_API_KEY (uma das duas);
 // RECEIPT_MODEL e RECEIPT_PROVIDER ("anthropic" | "openrouter") opcionais.
 // Com a chave da OpenRouter, ela é usada (padrão: DeepSeek V4.1 Flash).
@@ -70,7 +69,6 @@ import {
   isMissingColumn,
   itemStoreCodes,
   MAX_TOTAL_IMAGE_BYTES,
-  photosAfterRead,
   promptCatalog,
   storeCodeMatches,
   storeWithName,
@@ -212,6 +210,13 @@ Deno.serve(async (req) => {
     }
   }
 
+  // As fotos já estão na memória: saem do bucket agora, antes da IA, e valem para todo caminho daqui em diante (a
+  // nota lida, a imagem que não é nota, os produtos do Escanear, a cota no fim, a falha da IA: a pessoa manda as
+  // fotos de novo, e o app as envia de novo). Nem a falha que o Storage joga, em vez de devolver, derruba a
+  // leitura; ela fica só no log, com a contagem e sem caminho, e a varredura de hora em hora apaga o arquivo.
+  const removed = await db.storage.from('receipts').remove(imagePaths as string[]).catch((error: unknown) => ({ error }));
+  if (removed.error) console.warn(`parse-receipt: ${imagePaths.length} photos not removed after the download`);
+
   // O "Escanear" não sabe o que fotografou: a IA diz primeiro o que é. Conta na cota das fotos de produto, e essa
   // contagem só volta mais abaixo, quando a nota achada conta na cota das fotos.
   let productTicket: AiTicket | null = null;
@@ -247,9 +252,7 @@ Deno.serve(async (req) => {
       throw err;
     }
     if (afterClassification(classify, photo.kind) === 'answer') {
-      // Produtos, ou nada: as fotos não ficam guardadas (o app também as apaga; falha aqui só fica no log).
-      const { error: removeError } = await db.storage.from('receipts').remove(imagePaths as string[]);
-      if (removeError) console.warn('parse-receipt: photos not removed after the product read');
+      // Produtos, ou nada: nada é gravado (as fotos já saíram do bucket).
       return json({ kind: photo.kind, products: photo.products });
     }
   }
@@ -299,17 +302,6 @@ Deno.serve(async (req) => {
     if (!(err instanceof ExtractionError && err.status === 422)) await refundAiQuota(ticket);
     if (err instanceof ExtractionError) return json({ error: err.message }, err.status);
     throw err;
-  }
-
-  // A foto com o CPF de alguém não fica nem no rascunho: sai do bucket já, logo depois da leitura, e a nota nasce
-  // sem ela. Também quando a leitura não vira nota (a imagem que não é nota, os prints sem os itens): o app apaga
-  // as fotos de uma resposta de erro, mas o CPF não fica esperando por ele. A falha fica só no log, sem caminho nem
-  // CPF (a varredura de hora em hora apaga o arquivo que nenhuma nota aponta).
-  const photos = photosAfterRead(imagePaths as string[], extracted.shows_cpf);
-  if (photos.remove.length) {
-    // Nem a falha que o Storage joga, em vez de devolver, derruba a leitura que já deu certo.
-    const removed = await db.storage.from('receipts').remove(photos.remove).catch((error: unknown) => ({ error }));
-    if (removed.error) console.warn(`parse-receipt: ${photos.remove.length} photos showing a CPF not removed after the read`);
   }
 
   if (!extracted.is_receipt) {
@@ -388,7 +380,6 @@ Deno.serve(async (req) => {
             purchased_at: receipt.purchasedAt ?? fallbackPurchasedAt(accessKey),
             total: receipt.total,
             access_key: accessKey,
-            ...photos.row,
             source: 'ai',
             status: 'draft',
           })

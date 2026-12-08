@@ -1,24 +1,26 @@
 -- As fotos das notas não ficam depois de lidas (decisão do dono, 2026-12-08: "As fotos das notas podem ser
--- apagadas depois de lidas, sempre que ler o CPF de alguém, apague"). A foto que mostra o CPF de alguém já sai na
--- leitura (parse-receipt, shows_cpf), e a nota nasce sem ela. As outras servem só à revisão do rascunho ("Ver foto
--- da nota"): confirmada a nota, ela não guarda mais foto nenhuma.
+-- apagadas depois de lidas, sempre que ler o CPF de alguém, apague"; e depois: "apague todas logo depois da
+-- leitura, economiza servidor tb"). A parse-receipt desta versão apaga as fotos do bucket logo depois que a IA as
+-- lê, com CPF ou sem, e a nota nasce sem foto; a revisão do rascunho não mostra mais a foto.
 --
--- 1. receipts_forget_photos: a nota confirmada não aponta para foto. Vale na confirmação (confirm_receipt passa o
---    rascunho para confirmada) e em qualquer outra gravação de nota confirmada, de qualquer versão do app; o
---    rascunho continua com as fotos. Só mexe na linha que está sendo gravada (NEW), então roda como quem grava.
--- 2. As notas já confirmadas perdem as referências uma vez, aqui.
--- 3. receipt_photos_to_forget: as fotos do bucket "receipts" com mais de uma hora que nenhuma nota aponta (as da
---    nota confirmada, a da leitura com CPF cuja remoção falhou, a enviada sem que nascesse nota). O banco não
---    deixa apagar uma linha de storage.objects direto (só pela API do Storage, que apaga o arquivo também): quem
---    apaga é a função leave-household, no modo drain, com a chave secreta.
+-- 1. receipts_forget_photos: nenhuma nota aponta para foto. Vale em toda gravação de nota, rascunho ou
+--    confirmada, de qualquer versão do app ou da função (a parse-receipt de antes grava o caminho no rascunho).
+--    Só mexe na linha que está sendo gravada (NEW), então roda como quem grava.
+-- 2. As notas de antes perdem as referências uma vez, aqui (os rascunhos também).
+-- 3. receipt_photos_to_forget: as fotos do bucket "receipts" com mais de uma hora (a da leitura cuja remoção
+--    falhou, a da parse-receipt de antes, a enviada sem que nascesse nota). Nenhuma nota aponta para foto (1),
+--    então basta a idade; a hora de folga é a da leitura em curso. O banco não deixa apagar uma linha de
+--    storage.objects direto (só pela API do Storage, que apaga o arquivo também): quem apaga é a função
+--    leave-household, no modo drain, com a chave secreta.
 -- 4. request_household_file_cleanup, que o pg_cron (household-file-cleanup, de hora em hora) já chama, também
 --    chama a função quando há foto assim, e não só quando há casa apagada na fila.
 --
 -- Publique a parse-receipt e a leave-household desta versão junto com esta migração. Em qualquer ordem nada
 -- quebra: a leave-household de antes ignora as fotos (só limpa a fila das casas), e a desta versão, sem a função
--- do banco, não varre nada.
+-- do banco, não varre nada; a parse-receipt de antes grava o caminho, que o gatilho tira, e a varredura apaga o
+-- arquivo uma hora depois.
 
--- 1. A nota confirmada não guarda foto --------------------------------------------------------------------
+-- 1. Nenhuma nota aponta para foto -------------------------------------------------------------------------
 
 create function public.receipts_forget_photos()
 returns trigger
@@ -34,32 +36,29 @@ $$;
 
 revoke execute on function public.receipts_forget_photos() from public, anon, authenticated;
 
--- Também no insert: nenhuma versão do app cria nota já confirmada com foto, mas a regra é da linha, não do caminho.
--- O check de extra_image_paths (no máximo 5, todas na pasta da casa) aceita a lista vazia.
+-- No insert e no update, de qualquer status. Os checks de image_path e extra_image_paths (no máximo 5, todas na
+-- pasta da casa) ficam, e aceitam o vazio.
 create trigger receipts_forget_photos
   before insert or update on public.receipts
   for each row
-  when (new.status = 'confirmed' and (new.image_path is not null or cardinality(new.extra_image_paths) > 0))
+  when (new.image_path is not null or cardinality(new.extra_image_paths) > 0)
   execute function public.receipts_forget_photos();
 
--- 2. As notas confirmadas de antes ------------------------------------------------------------------------
+-- 2. As notas de antes ------------------------------------------------------------------------------------
 -- Só image_path e extra_image_paths: o gatilho do comparativo (receipts_share_prices, depois de mudar status) e o
 -- de quem pagou (receipts_paid_by_member, de paid_by) não disparam. Os arquivos saem na próxima varredura.
 
 update public.receipts
    set image_path = null, extra_image_paths = '{}'
- where status = 'confirmed'
-   and (image_path is not null or cardinality(extra_image_paths) > 0);
+ where image_path is not null or cardinality(extra_image_paths) > 0;
 
--- 3. As fotos que nenhuma nota aponta ---------------------------------------------------------------------
+-- 3. As fotos que sobraram --------------------------------------------------------------------------------
 
 /**
- * Os caminhos (storage.objects.name) do bucket "receipts" criados há mais de uma hora que nenhuma nota aponta, nem
- * em image_path nem em extra_image_paths, dos mais antigos para os mais novos, até p_limit (de 1 a 1000). A hora
- * de folga é a da leitura: o app envia as fotos e só depois a parse-receipt grava a nota que aponta para elas. As
- * notas que apontam para foto (os rascunhos, depois da migração) são lidas uma vez, numa lista só, e cada arquivo
- * é conferido contra ela (anti-join), sem uma busca por arquivo. Só para a função leave-household, com a chave
- * secreta.
+ * Os caminhos (storage.objects.name) do bucket "receipts" criados há mais de uma hora, dos mais antigos para os
+ * mais novos, até p_limit (de 1 a 1000). Nenhuma nota aponta para foto (receipts_forget_photos), então nenhum
+ * desses arquivos serve mais: a hora de folga é a da leitura (o app envia as fotos e a parse-receipt as lê depois).
+ * Só para a função leave-household, com a chave secreta.
  */
 create function public.receipt_photos_to_forget(p_limit integer default 200)
 returns setof text
@@ -73,19 +72,10 @@ begin
     raise exception 'p_limit must be between 1 and 1000' using errcode = '22023';
   end if;
   return query
-    with referenced as materialized (
-      select r.image_path as path from public.receipts r where r.image_path is not null
-      union
-      select e.path
-        from public.receipts r
-        cross join lateral unnest(r.extra_image_paths) as e (path)
-       where cardinality(r.extra_image_paths) > 0
-    )
     select o.name
       from storage.objects o
      where o.bucket_id = 'receipts'
        and o.created_at < now() - interval '1 hour'
-       and not exists (select 1 from referenced f where f.path = o.name)
      order by o.created_at, o.name
      limit p_limit;
 end;

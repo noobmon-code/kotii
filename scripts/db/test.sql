@@ -240,18 +240,11 @@ begin
   exception when unique_violation then null;
   end;
 
-  begin
-    insert into public.receipts (store_id, image_path) values (s_bom, '00000000-0000-0000-0000-000000000000/nota.jpg');
-    raise exception 'FAIL: receipt photo in another household folder';
-  exception when check_violation then null;
-  end;
-  begin
-    insert into public.receipts (store_id, extra_image_paths) values (s_bom, array[current_setting('test.hh_a') || '/']);
-    raise exception 'FAIL: receipt photo without a file name';
-  exception when check_violation then null;
-  end;
+  -- A nota não guarda foto (receipts_forget_photos, no bloco "fotos das notas", que testa também os checks dos
+  -- caminhos com o gatilho fora): o caminho que chega sai antes dos checks, de qualquer pasta.
   insert into public.receipts (store_id, image_path, extra_image_paths)
-    values (s_bom, current_setting('test.hh_a') || '/nota-1.jpg', array[current_setting('test.hh_a') || '/nota-2.jpg']) returning id into r2;
+    values (s_bom, '00000000-0000-0000-0000-000000000000/nota.jpg', array[current_setting('test.hh_a') || '/']) returning id into r2;
+  assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = r2), 'a receipt keeps no photo';
   delete from public.receipts where id = r2;
 
   -- Rascunho não entra no comparativo de preços.
@@ -2452,24 +2445,6 @@ begin
   assert (select used from public.ai_usage_summary() where kind = 'menu') = 0, 'C has its own quota';
 end $$;
 
-\echo '• nota em várias fotos'
-select set_config('request.jwt.claim.sub', :'user_a', false) \gset
-do $$
-declare
-  r uuid;
-  hid text := public.current_household_id()::text;
-begin
-  insert into public.receipts (image_path, extra_image_paths)
-    values (hid || '/1.jpg', array[hid || '/2.jpg', hid || '/3.jpg']) returning id into r;
-  assert (select cardinality(extra_image_paths) from public.receipts where id = r) = 2, 'extra photos are kept in order';
-  begin
-    update public.receipts set extra_image_paths = array(select hid || '/' || n || '.jpg' from generate_series(1, 6) n) where id = r;
-    raise exception 'FAIL: too many photos';
-  exception when check_violation then null;
-  end;
-  delete from public.receipts where id = r;
-end $$;
-
 \echo '• tarefas com pontos para as crianças'
 select set_config('request.jwt.claim.sub', :'user_a', false) \gset
 do $$
@@ -3309,7 +3284,7 @@ end $$;
 reset role;
 
 -- ---------------------------------------------------------------------------
-\echo '• fotos das notas: a confirmada não guarda foto, e a varredura acha o arquivo que nenhuma nota aponta'
+\echo '• fotos das notas: nenhuma nota guarda foto, e a varredura apaga as que sobraram no bucket'
 -- 20261208130000_receipt_photos_forgotten.sql. Numa transação desfeita no fim: a casa, as notas, os arquivos, os
 -- segredos do Vault e a migração aplicada de novo não ficam para os blocos seguintes. O resto deste arquivo
 -- confirma notas (com a leitura do servidor, que compartilha preço) com este gatilho no lugar: confirm_receipt e
@@ -3322,35 +3297,37 @@ select set_config('request.jwt.claim.sub', :'user_fotos', false) \gset
 select (public.create_household('Casa das Fotos', 'Fátima')).id as hh_fotos \gset
 select set_config('test.hh_fotos', :'hh_fotos', false) \gset
 
--- O gatilho, pelo app (com a RLS): o rascunho guarda as fotos; a nota confirmada, nenhuma.
+-- O gatilho, pelo app (com a RLS): nenhuma nota guarda foto, rascunho ou confirmada, no insert e no update.
 do $$
 declare
   hid text := public.current_household_id()::text;
   draft uuid;
   born uuid;
 begin
+  -- A parse-receipt de antes ainda grava os caminhos no rascunho: eles saem, e o resto fica.
   insert into public.receipts (image_path, extra_image_paths, total)
     values (hid || '/1.jpg', array[hid || '/2.jpg', hid || '/3.jpg'], 10) returning id into draft;
-  update public.receipts set total = 12 where id = draft;
-  assert (select image_path = hid || '/1.jpg' and extra_image_paths = array[hid || '/2.jpg', hid || '/3.jpg']
+  assert (select status = 'draft' and image_path is null and extra_image_paths = '{}' and total = 10
             from public.receipts where id = draft),
-    'a draft keeps its photos, in order, through other changes';
+    'a draft is born without photos, and keeps the rest';
+  update public.receipts set image_path = hid || '/1.jpg', extra_image_paths = array[hid || '/2.jpg'], total = 12 where id = draft;
+  assert (select image_path is null and extra_image_paths = '{}' and total = 12 from public.receipts where id = draft),
+    'no update puts a photo on a draft, and the other changes of the same update save';
   perform public.confirm_receipt(draft, '[]');
   assert (select status = 'confirmed' and image_path is null and extra_image_paths = '{}' and total = 12
             from public.receipts where id = draft),
-    'confirming the receipt forgets its photos and keeps the rest';
-  -- Nenhuma gravação devolve foto à nota confirmada, nem cria uma já confirmada com foto.
+    'confirming still works';
   update public.receipts set image_path = hid || '/1.jpg', extra_image_paths = array[hid || '/2.jpg'] where id = draft;
   assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = draft),
-    'no photo goes back to a confirmed receipt';
+    'no photo goes to a confirmed receipt';
   insert into public.receipts (image_path, extra_image_paths, status)
     values (hid || '/4.jpg', array[hid || '/5.jpg'], 'confirmed') returning id into born;
   assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = born),
     'nor is a receipt born confirmed with a photo';
   update public.receipts set total = 7 where id = born;
-  assert (select total from public.receipts where id = born) = 7, 'other changes of a confirmed receipt still save';
+  assert (select total from public.receipts where id = born) = 7, 'other changes of a receipt still save';
   -- Só a foto extra, sem a primeira (nenhum app grava assim, mas a regra é da linha): também sai.
-  insert into public.receipts (extra_image_paths, status) values (array[hid || '/6.jpg'], 'confirmed') returning id into born;
+  insert into public.receipts (extra_image_paths) values (array[hid || '/6.jpg']) returning id into born;
   assert (select extra_image_paths = '{}' from public.receipts where id = born), 'an extra photo alone also goes';
   begin
     perform public.receipt_photos_to_forget(1);
@@ -3381,31 +3358,23 @@ begin
   end loop;
 end $$;
 
--- A varredura: as fotos com mais de uma hora que nenhuma nota aponta, das mais antigas para as mais novas.
+-- A varredura: as fotos do bucket "receipts" com mais de uma hora, das mais antigas para as mais novas.
 do $$
 declare
   hid text := current_setting('test.hh_fotos');
-  draft uuid;
-  confirmed uuid;
   calls bigint;
 begin
-  insert into public.receipts (household_id, image_path, extra_image_paths)
-    values (hid::uuid, hid || '/rascunho-1.jpg', array[hid || '/rascunho-2.jpg']) returning id into draft;
-  insert into public.receipts (household_id, image_path) values (hid::uuid, hid || '/confirmada.jpg') returning id into confirmed;
-  update public.receipts set status = 'confirmed' where id = confirmed;
   insert into storage.objects (bucket_id, name, created_at) values
-    ('receipts', hid || '/rascunho-1.jpg', now() - interval '3 hours'),
-    ('receipts', hid || '/rascunho-2.jpg', now() - interval '3 hours'),
     ('receipts', hid || '/velha.jpg', now() - interval '3 hours'),
-    ('receipts', hid || '/confirmada.jpg', now() - interval '150 minutes'),
-    ('receipts', hid || '/lida-com-cpf.jpg', now() - interval '61 minutes'),
+    ('receipts', hid || '/rascunho-de-antes.jpg', now() - interval '150 minutes'),
+    ('receipts', hid || '/remocao-falhou.jpg', now() - interval '61 minutes'),
     ('receipts', hid || '/na-hora.jpg', now() - interval '1 hour'),
     ('receipts', hid || '/agora.jpg', now()),
     ('health', hid || '/exame.jpg', now() - interval '3 hours'),
     ('documents', hid || '/velha.jpg', now() - interval '3 hours');
   assert array(select public.receipt_photos_to_forget()) =
-    array[hid || '/velha.jpg', hid || '/confirmada.jpg', hid || '/lida-com-cpf.jpg'],
-    'the old photos no receipt points to, oldest first: ' || array_to_string(array(select public.receipt_photos_to_forget()), ', ');
+    array[hid || '/velha.jpg', hid || '/rascunho-de-antes.jpg', hid || '/remocao-falhou.jpg'],
+    'the receipt photos older than an hour, oldest first: ' || array_to_string(array(select public.receipt_photos_to_forget()), ', ');
   assert array(select public.receipt_photos_to_forget(1)) = array[hid || '/velha.jpg'], 'at most p_limit';
   assert array(select public.receipt_photos_to_forget(1000)) = array(select public.receipt_photos_to_forget()), 'up to 1000';
   begin
@@ -3423,10 +3392,6 @@ begin
     raise exception 'FAIL: listed photos without a limit';
   exception when invalid_parameter_value then null;
   end;
-  -- O rascunho que some (descartado em outro aparelho, sem apagar as fotos) deixa as dele para a varredura.
-  delete from public.receipts where id = draft;
-  assert array(select public.receipt_photos_to_forget()) @> array[hid || '/rascunho-1.jpg', hid || '/rascunho-2.jpg'],
-    'a discarded draft leaves its photos to the sweep';
 
   -- O agendamento: com foto esquecida, chama a leave-household mesmo sem casa na fila.
   assert not exists (select 1 from public.household_file_cleanup), 'no household queued';
@@ -3454,8 +3419,9 @@ begin
   assert (select count(*) from net.requests) = calls, 'and no request';
 end $$;
 
--- A migração aplicada de novo sobre notas confirmadas de antes dela, com foto: elas perdem as referências, e o
--- rascunho fica com as dele.
+-- Sem o gatilho, os checks dos caminhos seguem valendo (a pasta da casa, o nome do arquivo, no máximo 5 extras),
+-- e a migração aplicada de novo sobre as notas de antes dela, com foto: todas perdem as referências, os
+-- rascunhos também.
 drop trigger receipts_forget_photos on public.receipts;
 drop function public.receipts_forget_photos();
 drop function public.receipt_photos_to_forget(integer);
@@ -3463,26 +3429,39 @@ do $$
 declare
   hid text := current_setting('test.hh_fotos');
 begin
+  begin
+    insert into public.receipts (household_id, image_path) values (hid::uuid, '00000000-0000-0000-0000-000000000000/nota.jpg');
+    raise exception 'FAIL: receipt photo in another household folder';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.receipts (household_id, extra_image_paths) values (hid::uuid, array[hid || '/']);
+    raise exception 'FAIL: receipt photo without a file name';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.receipts (household_id, image_path, extra_image_paths)
+      values (hid::uuid, hid || '/1.jpg', array(select hid || '/' || n || '.jpg' from generate_series(2, 7) n));
+    raise exception 'FAIL: too many photos';
+  exception when check_violation then null;
+  end;
   insert into public.receipts (household_id, image_path, extra_image_paths, status) values
     (hid::uuid, hid || '/antiga-1.jpg', array[hid || '/antiga-2.jpg'], 'confirmed'),
     (hid::uuid, null, array[hid || '/so-extra.jpg'], 'confirmed'),
     (hid::uuid, hid || '/em-revisao.jpg', array[hid || '/em-revisao-2.jpg'], 'draft');
-  assert (select count(*) from public.receipts where household_id = hid::uuid and status = 'confirmed'
-           and (image_path is not null or cardinality(extra_image_paths) > 0)) = 2,
-    'before the migration, confirmed receipts kept their photos';
+  assert (select count(*) from public.receipts where household_id = hid::uuid
+           and (image_path is not null or cardinality(extra_image_paths) > 0)) = 3,
+    'before the migration, receipts kept their photos';
   perform set_config('test.fotos_shared_before', (select count(*) from public.shared_prices)::text, true);
+  perform set_config('test.fotos_drafts_before', (select count(*) from public.receipts where status = 'draft')::text, true);
 end $$;
 \ir ../../supabase/migrations/20261208130000_receipt_photos_forgotten.sql
 do $$
-declare
-  hid text := current_setting('test.hh_fotos');
 begin
-  assert not exists (select 1 from public.receipts where status = 'confirmed'
-                      and (image_path is not null or cardinality(extra_image_paths) > 0)),
-    'the migration forgets the photos of every confirmed receipt';
-  assert (select image_path = hid || '/em-revisao.jpg' and extra_image_paths = array[hid || '/em-revisao-2.jpg']
-            from public.receipts where household_id = hid::uuid and status = 'draft' and image_path is not null),
-    'and leaves the drafts under review with theirs';
+  assert not exists (select 1 from public.receipts where image_path is not null or cardinality(extra_image_paths) > 0),
+    'the migration forgets the photos of every receipt, the drafts under review included';
+  assert (select count(*) from public.receipts where status = 'draft') = current_setting('test.fotos_drafts_before')::bigint,
+    'and keeps the drafts themselves';
   assert (select count(*) from public.shared_prices) = current_setting('test.fotos_shared_before')::bigint,
     'forgetting the photos shares nothing (the status did not change)';
   assert has_function_privilege('service_role', 'public.receipt_photos_to_forget(integer)', 'execute')

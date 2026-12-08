@@ -20,7 +20,6 @@ import {
   MAX_PHOTOS,
   MAX_TOTAL_IMAGE_BYTES,
   missingItemColumn,
-  photosAfterRead,
   promptCatalog,
   sameStoreName,
   storeCodeMatches,
@@ -37,7 +36,6 @@ const CNPJ = '11222333000181';
 
 const base: ExtractedReceipt = {
   is_receipt: true,
-  shows_cpf: false,
   store_name: ' Mercado Bom ',
   cnpj: '11.222.333/0001-81',
   address: null,
@@ -1006,76 +1004,13 @@ Deno.test('insertItems: sem a coluna do código, grava sem ele; sem as duas, sem
   assertEquals(missingItemColumn({ code: 'PGRST204', message: "Could not find the 'store_code' column of 'receipt_items' in the schema cache" }, ['generic_name']), null);
 });
 
-// As fotos com CPF ------------------------------------------------------------------------------------------
+// As fotos não ficam ------------------------------------------------------------------------------------------
 
-Deno.test('CPF na foto: o schema aceita o booleano; o que não for booleano, ou o campo esquecido, vale true (na dúvida, apaga)', () => {
-  const parsed = (showsCpf: unknown) => {
-    const result = ExtractedReceiptSchema.safeParse({ ...base, shows_cpf: showsCpf });
-    return result.success ? result.data.shows_cpf : 'falhou';
-  };
-  assertEquals(parsed(false), false);
-  assertEquals(parsed(true), true);
-  assertEquals(parsed(null), true);
-  assertEquals(parsed('false'), true);
-  assertEquals(parsed(0), true);
-  assertEquals(parsed({ cpf: false }), true);
-  const { shows_cpf: _showsCpf, ...withoutField } = base;
-  assertEquals(ExtractedReceiptSchema.safeParse(withoutField).success, true);
-  assertEquals(ExtractedReceiptSchema.parse(withoutField).shows_cpf, true);
-  // A resposta que não é nota também passa: o campo não muda o is_receipt.
-  assertEquals(ExtractedReceiptSchema.parse({ ...base, is_receipt: false, items: [], shows_cpf: true }).is_receipt, false);
-});
-
-Deno.test('CPF na foto pela OpenRouter e pela Anthropic: campo booleano obrigatório, sem default', async () => {
-  const answer = { ...base, shows_cpf: true };
-  let sent: { response_format: { json_schema: { schema: { required: string[]; properties: Record<string, unknown> } } } } | null = null;
-  const fetchImpl = ((_url: string, init: RequestInit) => {
-    sent = JSON.parse(String(init.body));
-    return Promise.resolve(new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(answer) } }] })));
-  }) as typeof fetch;
-  const config: VisionConfig = { provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', modelEnv: 'RECEIPT_MODEL', apiKey: 'k' };
-  const extracted = await extractStructured({
-    config,
-    schema: ExtractedReceiptSchema,
-    schemaName: 'receipt',
-    system: SYSTEM,
-    prompt: instructions([]),
-    images: [{ base64: 'AAAA', mediaType: 'image/jpeg' }],
-    subject: 'a nota',
-    fetchImpl,
-  });
-  const schema = sent!.response_format.json_schema.schema;
-  assertEquals(schema.required.includes('shows_cpf'), true);
-  assertEquals(schema.properties.shows_cpf, { type: 'boolean' });
-  // Saída estrita (strict: true) recusa "default": o schema enviado não tem nenhum.
-  assertEquals(JSON.stringify(schema).includes('"default"'), false);
-  const anthropic = betaZodOutputFormat(ExtractedReceiptSchema).schema as unknown as { required: string[]; properties: Record<string, unknown> };
-  assertEquals(anthropic.required.includes('shows_cpf'), true);
-  assertEquals(anthropic.properties.shows_cpf, { type: 'boolean' });
-  assertEquals(extracted.shows_cpf, true);
-});
-
-Deno.test('instructions: o CPF de qualquer pessoa, inteiro ou mascarado, também o do MEI no nome do mercado; na dúvida, true', () => {
+Deno.test('a leitura não pergunta pelo CPF: as fotos saem todas do bucket, e o pedido à IA só manda ignorar os dados do consumidor', () => {
+  const sent = betaZodOutputFormat(ExtractedReceiptSchema).schema as unknown as { required: string[]; properties: Record<string, unknown> };
+  assertEquals('shows_cpf' in sent.properties, false);
+  assertEquals(sent.required.includes('shows_cpf'), false);
   const text = instructions([]);
-  assertEquals(text.includes('- shows_cpf: true quando alguma imagem mostra um CPF, de qualquer pessoa'), true);
-  assertEquals(text.includes('inteiro ou mascarado (como ***.456.789-**)'), true);
-  assertEquals(text.includes('o MEI cuja razão social traz o nome e o CPF do dono'), true);
-  // O número nunca é copiado: a resposta só diz se ele aparece.
-  assertEquals(text.includes('Não copie o número em lugar nenhum'), true);
-  assertEquals(text.includes('Na dúvida, true.'), true);
-});
-
-Deno.test('photosAfterRead: sem CPF, o rascunho guarda as fotos em ordem; com CPF, nenhuma fica, e todas saem do bucket', () => {
-  const paths = ['h1/a.jpg', 'h1/b.jpg', 'h1/c.jpg'];
-  assertEquals(photosAfterRead(paths, false), {
-    row: { image_path: 'h1/a.jpg', extra_image_paths: ['h1/b.jpg', 'h1/c.jpg'] },
-    remove: [],
-  });
-  assertEquals(photosAfterRead(['h1/a.jpg'], false), { row: { image_path: 'h1/a.jpg', extra_image_paths: [] }, remove: [] });
-  assertEquals(photosAfterRead(paths, true), { row: { image_path: null, extra_image_paths: [] }, remove: paths });
-  // A lista que volta é outra: apagar não mexe na do pedido.
-  const decided = photosAfterRead(paths, true);
-  decided.remove.pop();
-  assertEquals(paths.length, 3);
-  assertEquals(photosAfterRead([], false), { row: { image_path: null, extra_image_paths: [] }, remove: [] });
+  assertEquals(text.includes('shows_cpf'), false);
+  assertEquals(text.includes('Ignore os dados do consumidor (CPF, nome)'), true);
 });

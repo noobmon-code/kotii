@@ -427,7 +427,7 @@ describe('no cache do app', () => {
     const keys = () => invalidated.mock.calls.map(([filters]) => (filters as { queryKey: string[] }).queryKey[0]);
 
     await act(async () => {
-      await remove!.mutateAsync([]);
+      await remove!.mutateAsync();
     });
     expect(keys()).toContain('sharedPrices');
 

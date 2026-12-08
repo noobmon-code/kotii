@@ -30,7 +30,6 @@ import {
   functionErrorDetails,
   pickAllImages,
   removeImages,
-  signedImageUrl,
   uploadImages,
   type ScanSource,
 } from './images';
@@ -731,9 +730,9 @@ export function useCorrectReceipt(receiptId: string) {
 export function useDeleteReceipt(receiptId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (imagePaths: string[]) => {
+    // A nota não guarda foto (a parse-receipt a apaga logo depois da leitura): só a linha sai.
+    mutationFn: async () => {
       unwrap(await supabase.from('receipts').delete().eq('id', receiptId));
-      if (imagePaths.length) await supabase.storage.from('receipts').remove(imagePaths);
     },
     onSuccess: () => {
       for (const key of CONFIRMED_ITEM_KEYS) {
@@ -967,8 +966,4 @@ export function useAddConfirmedReceiptItem(receiptId: string) {
     retryDelay: 0,
     onSuccess: () => invalidateCorrection(queryClient, receiptId),
   });
-}
-
-export function receiptImageUrl(path: string): Promise<string | null> {
-  return signedImageUrl('receipts', path);
 }
