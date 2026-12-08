@@ -438,7 +438,7 @@ export function useImportNfce() {
       if (dup) {
         // Rascunho do QR code sem itens é uma importação que parou no meio (o
         // app fechou entre gravar a nota e os itens): apaga e importa de novo.
-        // O de foto fica: pode ser completado à mão (com a foto no rascunho, quando ela não mostrava um CPF).
+        // O de foto fica: pode ser completado à mão.
         const unfinished = dup.source === 'qrcode' && dup.status === 'draft' && (dup.receipt_items[0]?.count ?? 0) === 0;
         if (!unfinished) return { receipt_id: dup.id, duplicate: true };
         unwrap(await supabase.from('receipts').delete().eq('id', dup.id));

@@ -2,9 +2,10 @@
 // já apagou a casa, a partir da fila household_file_cleanup (quem falhar
 // fica para a próxima vez). Usado por leave-household (sair da casa e o
 // agendamento) e por delete-account (as casas em que a pessoa era a última).
-// E, só no agendamento (leave-household, modo drain), as fotos das notas que
-// nenhuma nota aponta mais (forgetReceiptPhotos): a nota confirmada não guarda
-// foto, e a lida com o CPF de alguém nem nasce com ela.
+// E, só no agendamento (leave-household, modo drain), as fotos do bucket
+// "receipts" com mais de uma hora (forgetReceiptPhotos): nenhuma nota guarda
+// foto, e a parse-receipt apaga as fotos logo depois de baixá-las, então ali só
+// sobra o que ela não conseguiu apagar.
 // Sem rede: testado em householdFiles.test.ts com um Storage e uma fila falsos.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -104,7 +105,7 @@ export const FORGOTTEN_PHOTOS_LIMIT = 1000;
 /** Quantos caminhos vão em cada pedido de remoção ao Storage. */
 export const PHOTO_REMOVE_BATCH = 100;
 
-/** As fotos do bucket "receipts" que nenhuma nota aponta, vistas pela função. */
+/** As fotos do bucket "receipts" com mais de uma hora (todas: nenhuma nota aponta para foto), vistas pela função. */
 export interface ForgottenPhotos {
   /** Até `limit` caminhos, dos mais antigos (receipt_photos_to_forget); null com o banco ainda sem a função. */
   list(limit: number): Promise<string[] | null>;
@@ -112,9 +113,9 @@ export interface ForgottenPhotos {
 }
 
 /**
- * Apaga do bucket "receipts" as fotos que nenhuma nota aponta, com mais de uma hora: as da nota já confirmada (o
- * banco tira dela as referências, receipts_forget_photos), as da nota lida com o CPF de alguém cuja remoção falhou
- * na leitura, as enviadas sem que nenhuma nota nascesse (a falha de rede no meio da leitura). Um pedido ao banco,
+ * Apaga do bucket "receipts" as fotos com mais de uma hora, sem olhar nota (receipt_photos_to_forget; nenhuma nota
+ * guarda foto, receipts_forget_photos): a da leitura cuja remoção falhou, com CPF ou sem, a da parse-receipt de
+ * antes, a enviada sem chegar a ser lida (a falha de rede no meio do caminho). Um pedido ao banco,
  * de até `limit`, e as remoções em lotes de `batch`: o lote que falha só conta, e o resto segue; o que sobrar, a
  * próxima hora pega. Devolve só as contas, que é o que vai para o log (nada de caminho).
  */

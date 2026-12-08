@@ -1006,7 +1006,9 @@ Deno.test('insertItems: sem a coluna do código, grava sem ele; sem as duas, sem
 
 // As fotos não ficam ------------------------------------------------------------------------------------------
 
-Deno.test('a leitura não pergunta pelo CPF: as fotos saem todas do bucket, e o pedido à IA só manda ignorar os dados do consumidor', () => {
+// A remoção das fotos (index.ts, logo depois de baixá-las) é conferida pela ordem no código, no Jest
+// (src/domain/__tests__/receiptPhotos.test.ts): aqui, só o pedido à IA.
+Deno.test('a leitura não pergunta pelo CPF: o schema e o pedido à IA não têm shows_cpf, e o pedido manda ignorar os dados do consumidor', () => {
   const sent = betaZodOutputFormat(ExtractedReceiptSchema).schema as unknown as { required: string[]; properties: Record<string, unknown> };
   assertEquals('shows_cpf' in sent.properties, false);
   assertEquals(sent.required.includes('shows_cpf'), false);

@@ -59,7 +59,7 @@ export function sheetHeights(windowHeight: number): { max: number; tall: number 
 }
 
 /**
- * As fotos (de um documento, da nota): no celular tomam a tela inteira; no computador, uma caixa no meio da janela,
+ * As fotos (de um documento, de um aparelho, de um exame ou de um plano; a nota não guarda foto): no celular tomam a tela inteira; no computador, uma caixa no meio da janela,
  * mais larga que a dos formulários (a foto é o que se quer ver), e alta (a da janela, até DESKTOP_SHEET_HEIGHT_SHARE).
  */
 export const DESKTOP_PHOTO_WIDTH = 960;

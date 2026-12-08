@@ -13,11 +13,12 @@
 // fila com a service role, que o app não tem, a cada saída e no modo drain,
 // chamado pelo agendamento. O drain só limpa casas que já foram apagadas, e
 // só roda com o segredo do agendamento (cleanup_cron_secret, no Vault).
-// O drain também apaga as fotos das notas que nenhuma nota aponta mais, com
-// mais de uma hora (receipt_photos_to_forget): a nota confirmada não guarda
-// foto, e a lida com o CPF de alguém nem nasce com ela (parse-receipt). O
-// agendamento chama quando há casa na fila ou foto assim; a falha de uma
-// limpeza não segura a outra, e o log só leva as contas.
+// O drain também apaga as fotos do bucket "receipts" com mais de uma hora
+// (receipt_photos_to_forget): nenhuma nota guarda foto (receipts_forget_photos)
+// e a parse-receipt apaga as fotos logo depois de baixá-las para a leitura,
+// então aqui só sai o que ficou para trás. O agendamento chama quando há casa
+// na fila ou foto assim; a falha de uma limpeza não segura a outra, e o log só
+// leva as contas.
 // A plataforma não confere o token (verify_jwt = false: o agendamento não
 // manda chave do Supabase); quem confere é a função, a pessoa pelo token dela
 // (auth.getUser) e o agendamento pelo segredo.

@@ -33,8 +33,9 @@ export async function scanPhotos(householdId: string | undefined, { uris, classi
 
   const { data, error } = await supabase.functions.invoke<unknown>('parse-receipt', { body: { image_paths: paths, classify } });
   if (error || !data) {
-    // A função respondeu com erro: nada ficou dessas fotos. Em falha de rede o resultado é incerto (a nota pode
-    // ter sido salva) e as fotos ficam, como na leitura da nota.
+    // A função respondeu com erro: nada ficou dessas fotos, e o app as apaga também (a remoção da função pode ter
+    // falhado). Em falha de rede o resultado é incerto (a nota pode ter sido salva): o app não mexe, e o que tiver
+    // sobrado a função ou a varredura de hora em hora apaga.
     if (error instanceof FunctionsHttpError) await removeAll();
     const { message, code } = await functionErrorDetails(error, READ_FAILED);
     throw new FunctionError(message, code);

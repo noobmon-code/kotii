@@ -95,9 +95,9 @@ export const SYSTEM = `Você lê notas fiscais de compra brasileiras (NFC-e, cup
 
 /**
  * Até 6 imagens por nota: a nota comprida, fotografada em partes, e os prints da página da Sefaz (o topo, a lista
- * de itens em até quatro telas e o rodapé). A nota não guarda as fotos (saem do bucket logo depois da leitura),
- * mas as colunas que as guardavam, receipts.image_path e extra_image_paths (no máximo 5), seguem com o mesmo
- * limite. O app tem o mesmo limite (src/domain/receiptPhotos.ts; um teste do app confere este número e o do banco).
+ * de itens em até quatro telas e o rodapé). A nota não guarda as fotos (saem do bucket logo depois de baixadas
+ * para a leitura), então o limite é só o da leitura (MAX_TOTAL_IMAGE_BYTES). O app tem o mesmo limite
+ * (src/domain/receiptPhotos.ts; um teste do app confere este número).
  */
 export const MAX_PHOTOS = 6;
 

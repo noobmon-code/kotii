@@ -7,7 +7,8 @@ import { FunctionError } from '../images';
 import { saveScanToPantry, scanPhotos } from '../scan';
 
 // A leitura da foto do "Escanear" e os achados indo para a despensa, com o Supabase de mentira: o que é enviado, o
-// que acontece com as fotos em cada resposta (só a nota lida as guarda) e a despensa que não para por causa de um
+// que acontece com as fotos em cada resposta (o app apaga as que não viraram nota; as da nota lida a função já
+// apagou logo depois de baixá-las) e a despensa que não para por causa de um
 // produto que sumiu.
 
 type Reply = { data: unknown; error: unknown };
@@ -57,7 +58,7 @@ beforeEach(() => {
 });
 
 describe('a foto do "Escanear"', () => {
-  it('vai para a função da nota dizendo o que a tela aceita; a nota lida guarda as fotos', async () => {
+  it('vai para a função da nota dizendo o que a tela aceita; na nota lida o app não apaga as fotos (a função já as apagou)', async () => {
     mockInvoke.mockResolvedValue({ data: { receipt_id: 'r1', duplicate: false }, error: null });
     const reply = await scanPhotos('casa-1', { uris: ['file://a.jpg'], classify: 'any' });
     expect(mockUpload).toHaveBeenCalledWith('receipts', 'casa-1', ['file://a.jpg']);
