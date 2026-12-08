@@ -90,6 +90,10 @@ Deno.test('receiptRead: o nome do mercado vai sem o CPF que a razão social do M
   assertEquals(named('JOAO\u00a0123\u00a0456\u00a0789\u00a001'), 'JOAO');
   assertEquals(named('123.456.789-01'), null);
   assertEquals(named('ATACADAO 11.222.333/0001-81'), 'ATACADAO 11.222.333/0001-81');
+  // O corte em 300 letras vem depois: o CPF no fim de um nome comprido não fica pela metade.
+  assertEquals(named(`${'A'.repeat(290)} 12345678901`), 'A'.repeat(290));
+  assertEquals(named('A'.repeat(310))?.length, 300);
+  assertEquals(named(`${'A'.repeat(299)} B`), 'A'.repeat(299));
 });
 
 Deno.test('receiptRead: chave, CNPJ, nome e dia que não servem ficam vazios', () => {

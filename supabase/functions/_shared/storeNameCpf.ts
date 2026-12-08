@@ -10,9 +10,10 @@
 /**
  * O espaço do banco: o \s do Postgres na base em UTF-8 (o [[:space:]] da glibc), que é o do JavaScript sem os
  * espaços que não quebram a linha (U+00A0, U+2007, U+202F) e sem o U+FEFF. Com ele, o espelho limpa o mesmo que o
- * banco também nesses nomes (e as leituras já trocam esses espaços por um espaço comum antes de chegar aqui).
+ * banco também nesses nomes (e as leituras já trocam esses espaços por um espaço comum antes de chegar aqui). Escrito
+ * com \u, sem caractere invisível no arquivo: o U+2028 é uma quebra de linha para muito editor e ferramenta.
  */
-const SPACE = String.raw`\t\n\v\f\r   -  -    　`;
+const SPACE = String.raw`\t\n\v\f\r \u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000`;
 
 // O "CPF" escrito antes do número, com o que vier entre os dois; só no começo de uma palavra (o \m do banco, que o
 // cpfEnd confere).

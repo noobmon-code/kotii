@@ -23,7 +23,7 @@ function sweep(count: number): string[] {
   const pieces = [
     '1', '2', '0', '9', '12345678901', '123.456.789-01', '123 456 789 01', '123456789', '01', '11.222.333/0001-81',
     ' ', ' ', '.', '-', '/', ':', '(', ')', '[', ']', 'CPF', 'cpf', 'Cpf', 'JOAO', 'Ã', 'ç', '_', 'LTDA', ',', '|', ';',
-    '\t', ' ', ' ',
+    '\t', '\u00a0', '\u2003',
   ];
   const names: string[] = [];
   for (let i = 0; i < count; i++) {
@@ -48,10 +48,10 @@ describe('storeNameWithoutCpf', () => {
   });
 
   it('o espaço é o do banco: o espaço sem quebra não separa o CPF nem sai das pontas (conferido no Postgres)', () => {
-    expect(storeNameWithoutCpf('JOAO 12345678901')).toBe('JOAO ');
-    expect(storeNameWithoutCpf('JOAO 123 456 789 01')).toBe('JOAO 123 456 789 01');
+    expect(storeNameWithoutCpf('JOAO\u00a012345678901')).toBe('JOAO\u00a0');
+    expect(storeNameWithoutCpf('JOAO 123\u00a0456\u00a0789\u00a001')).toBe('JOAO 123\u00a0456\u00a0789\u00a001');
     expect(storeNameWithoutCpf('JOAO\t123.456.789-01\tME')).toBe('JOAO ME');
-    expect(storeNameWithoutCpf('JOAO 123 456 789 01')).toBe('JOAO');
+    expect(storeNameWithoutCpf('JOAO\u2003123\u2003456\u2003789\u200301')).toBe('JOAO');
   });
 });
 
@@ -100,6 +100,13 @@ describe('o espelho das funções (supabase/functions/_shared/storeNameCpf.ts)',
 
     it('sem lookbehind no app: o Safari de antes do iOS 16.4 não lê a expressão, e o app não abriria na web', () => {
       expect(app).not.toMatch(/\(\?<[!=]/);
+    });
+
+    it('os espaços da expressão escritos com \\u: nenhum caractere invisível nos dois arquivos nem neste teste', () => {
+      const invisible = /[\u0085\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]/;
+      for (const source of [app, mirror, read('src/domain/__tests__/storeNameCpf.test.ts')]) {
+        expect(source).not.toMatch(invisible);
+      }
     });
   });
 });

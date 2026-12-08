@@ -118,8 +118,9 @@ export function receiptRead(input: {
   purchasedOn: string | null;
   lines: ReadLineInput[];
 }): ReceiptRead {
-  // Sem o CPF que a razão social do MEI às vezes traz (storeNameCpf.ts); o banco tira de novo o que escapar.
-  const name = noteStoreName(input.storeName?.replace(/\s+/g, ' ').trim().slice(0, 300));
+  // Sem o CPF que a razão social do MEI às vezes traz (storeNameCpf.ts); o banco tira de novo o que escapar. O corte
+  // em 300 vem depois da limpeza: antes, ele podia partir o CPF no fim de um nome comprido, e o pedaço ficava.
+  const name = noteStoreName(input.storeName?.replace(/\s+/g, ' '))?.slice(0, 300).trim() || null;
   return {
     household_id: input.householdId,
     source: input.source,
