@@ -201,6 +201,7 @@ export const SCREEN_AREAS: Record<string, AppArea | null> = {
   exame: 'saude',
   exames: 'saude',
   treino: 'saude',
+  treinar: 'saude',
   dieta: 'saude',
   // A ficha de saúde de uma pessoa ou de um pet.
   pessoa: 'saude',
