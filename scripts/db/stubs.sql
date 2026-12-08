@@ -54,7 +54,9 @@ create table storage.objects (
   name text not null,
   owner uuid default auth.uid(),
   -- A coluna nova do Storage: o mesmo dono, como texto.
-  owner_id text default auth.uid()::text
+  owner_id text default auth.uid()::text,
+  -- Quando o arquivo subiu, como na Supabase (a varredura das fotos das notas lidas dá uma hora de folga).
+  created_at timestamptz default now()
 );
 alter table storage.objects enable row level security;
 create function storage.foldername(name text) returns text[] language sql immutable as $$

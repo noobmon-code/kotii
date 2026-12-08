@@ -29,6 +29,12 @@
 // Essa primeira leitura conta na cota das fotos de produto ('product'), e a contagem só volta quando a nota que
 // ela achou conta na cota das fotos: assim nenhuma chamada à IA sai de graça. Com a cota de produto no fim, o
 // 'any' pula a classificação e lê como nota. Com `access_key` o pedido é sempre de nota, e `classify` não vale.
+//
+// As fotos da nota não ficam depois de lidas. A IA diz se alguma imagem mostra o CPF de alguém (shows_cpf): aí
+// elas saem do bucket logo depois da leitura, e a nota nasce sem foto (photosAfterRead). As outras ficam só no
+// rascunho, para a revisão: o banco tira as referências da nota confirmada (receipts_forget_photos), e a
+// varredura de hora em hora (leave-household, modo drain) apaga o arquivo que nenhuma nota aponta. Se a remoção
+// daqui falha, a mesma varredura o pega.
 // Secrets: ANTHROPIC_API_KEY ou OPENROUTER_API_KEY (uma das duas);
 // RECEIPT_MODEL e RECEIPT_PROVIDER ("anthropic" | "openrouter") opcionais.
 // Com a chave da OpenRouter, ela é usada (padrão: DeepSeek V4.1 Flash).
@@ -63,6 +69,7 @@ import {
   isMissingColumn,
   itemStoreCodes,
   MAX_TOTAL_IMAGE_BYTES,
+  photosAfterRead,
   promptCatalog,
   storeCodeMatches,
   storeWithName,
@@ -289,6 +296,18 @@ Deno.serve(async (req) => {
     if (err instanceof ExtractionError) return json({ error: err.message }, err.status);
     throw err;
   }
+
+  // A foto com o CPF de alguém não fica nem no rascunho: sai do bucket já, logo depois da leitura, e a nota nasce
+  // sem ela. Também quando a leitura não vira nota (a imagem que não é nota, os prints sem os itens): o app apaga
+  // as fotos de uma resposta de erro, mas o CPF não fica esperando por ele. A falha fica só no log, sem caminho nem
+  // CPF (a varredura de hora em hora apaga o arquivo que nenhuma nota aponta).
+  const photos = photosAfterRead(imagePaths as string[], extracted.shows_cpf);
+  if (photos.remove.length) {
+    // Nem a falha que o Storage joga, em vez de devolver, derruba a leitura que já deu certo.
+    const removed = await db.storage.from('receipts').remove(photos.remove).catch((error: unknown) => ({ error }));
+    if (removed.error) console.warn(`parse-receipt: ${photos.remove.length} photos showing a CPF not removed after the read`);
+  }
+
   if (!extracted.is_receipt) {
     if (productQuotaOver) return json({ error: `${productQuotaOver} Esta foto foi lida como nota, e não parece ser uma.`, code: PRODUCT_QUOTA }, 422);
     return json({ error: 'A imagem não parece ser uma nota fiscal de compra.' }, 422);
@@ -365,8 +384,7 @@ Deno.serve(async (req) => {
             purchased_at: receipt.purchasedAt ?? fallbackPurchasedAt(accessKey),
             total: receipt.total,
             access_key: accessKey,
-            image_path: imagePaths[0],
-            extra_image_paths: imagePaths.slice(1),
+            ...photos.row,
             source: 'ai',
             status: 'draft',
           })

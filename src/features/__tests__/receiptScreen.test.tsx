@@ -3447,6 +3447,23 @@ describe('nota sem nada a perguntar: a tela é a de sempre', () => {
     expect(chipLabels()).toEqual([]);
   });
 
+  it('em revisão sem foto (a leitura que viu um CPF apaga as fotos, e a nota nasce sem elas): sem "Ver foto da nota", e a revisão segue', async () => {
+    seed(receipt({ image_path: null, extra_image_paths: [] }), ...items());
+    await open();
+    expect(button('Ver foto')).toBeUndefined();
+    expect(lines()).toEqual(DRAFT_AS_BEFORE);
+    await press(button('Confirmar nota'));
+    expectNoQuestion();
+    expect(mockDb.rpcs).toHaveLength(1);
+  });
+
+  it('confirmada: a nota não guarda foto (o banco a esquece na confirmação), e a tela não oferece "Ver foto da nota"', async () => {
+    seed(receipt({ status: 'confirmed', image_path: null, extra_image_paths: [] }), ...items());
+    await open();
+    expect(button('Ver foto')).toBeUndefined();
+    expect(lines()).toEqual(CONFIRMED_AS_BEFORE);
+  });
+
   it('confirmada e sem total: a linha convida a informar, como na revisão', async () => {
     seed(receipt({ status: 'confirmed', total: null }), ...items());
     await open();
