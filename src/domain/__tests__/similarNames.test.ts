@@ -1035,3 +1035,20 @@ describe('textos', () => {
     expect(similarNameHint({ closeness: 'parecido', productId: null, listItemIds: [] })).toBe('A casa já usa um nome parecido:');
   });
 });
+
+describe('a mesma palavra em outra grafia (SPELLINGS, em nameWords)', () => {
+  it('muçarela, mussarela e mozarela são o mesmo nome; o resto não muda', () => {
+    const key = similarNameKey('Queijo Mussarela');
+    expect(similarNameKey('Queijo Muçarela')).toBe(key);
+    expect(similarNameKey('QUEIJO MOZARELA')).toBe(key);
+    expect(similarNameKey('Queijo Mozzarella')).toBe(key);
+    expect(similarNameKey('Catchup Heinz')).toBe(similarNameKey('Ketchup Heinz'));
+    expect(similarNameKey('Queijo Prato')).not.toBe(key);
+  });
+
+  it('a nota com outra grafia sugere o produto da casa (caso do dono, 2026-12-07)', () => {
+    const index = indexNames([product('Queijo Mussarela', 'p1', 'laticinios')]);
+    expect(suggestedName('Queijo Muçarela', index)).toMatchObject({ name: 'Queijo Mussarela', productId: 'p1', closeness: 'igual' });
+    expect(suggestedName('QUEIJO MUCARELA FATIADO', index)).toMatchObject({ name: 'Queijo Mussarela', productId: 'p1' });
+  });
+});

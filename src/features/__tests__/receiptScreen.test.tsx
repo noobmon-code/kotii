@@ -3446,6 +3446,91 @@ describe('nota sem nada a perguntar: a tela é a de sempre', () => {
 });
 
 
+describe('as sugestões de nome de uma vez: "Usar as N sugestões"', () => {
+  const announced = () => jest.mocked(AccessibilityInfo.announceForAccessibility).mock.calls.map(([text]) => text);
+  const focused = () => jest.mocked(AccessibilityInfo.sendAccessibilityEvent).mock.calls;
+  const cheese = () =>
+    item('a', 'QUEIJO MUCARELA FATIADO', 10, { suggested_name: 'QUEIJO MUCARELA FATIADO', suggested_category: 'laticinios' });
+  const soap = () => item('b', 'DETERG YPE NEUTRO 500ML', 3, { suggested_name: 'DETERG YPE NEUTRO 500ML' });
+  const bag = () => item('c', 'SACOLA', 2);
+
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined).mockClear();
+    jest.spyOn(AccessibilityInfo, 'sendAccessibilityEvent').mockImplementation(() => undefined).mockClear();
+    // A casa já tem a muçarela (com outra grafia) e o detergente: cada um vira a sugestão do seu item.
+    mockMarket.products = [
+      { id: 'p-queijo', name: 'Queijo Mussarela', category: 'laticinios', shelf_life_days: null },
+      { id: 'p-det', name: 'Detergente', category: 'limpeza', shelf_life_days: null },
+    ];
+  });
+
+  it('usa todas de uma vez, cada item com o seu "Desfazer", e o "Desfazer os 2" volta tudo', async () => {
+    seed(receipt({ total: 15 }), cheese(), soap(), bag());
+    await open();
+    expect(chipLabels()).toEqual(expect.arrayContaining(['Usar "Queijo Mussarela"', 'Usar "Detergente"']));
+    expect(page()).toContain('2 itens têm um nome da casa sugerido. Confira e use todos de uma vez.');
+
+    await press(button('Usar as 2 sugestões'));
+    // Os dois itens ligados aos produtos da casa, cada um com o seu "Desfazer"; a sacola fica como estava.
+    expect(chipLabels()).toEqual(expect.arrayContaining(['Queijo Mussarela', 'Detergente', 'Novo: SACOLA']));
+    expect(chipLabels().filter((label) => label === 'Desfazer')).toHaveLength(2);
+    expect(chipLabels().some((label) => label.startsWith('Usar "'))).toBe(false);
+    expect(button('Usar as')).toBeUndefined();
+    // O cartão de cima diz o que mudou, com o "Desfazer" de todos, e o leitor de tela ouve e vai para ele.
+    expect(page()).toContain('2 itens passaram a usar o nome da casa.');
+    expect(button('Desfazer os 2')).toBeDefined();
+    expect(announced()).toEqual(['2 itens passaram a usar o nome da casa.']);
+    expect(focused()).toHaveLength(1);
+
+    await press(button('Desfazer os 2'));
+    expect(chipLabels()).toEqual(expect.arrayContaining(['Usar "Queijo Mussarela"', 'Usar "Detergente"']));
+    expect(chipLabels()).not.toContain('Desfazer');
+    expect(button('Desfazer os')).toBeUndefined();
+    expect(button('Usar as 2 sugestões')).toBeDefined();
+    // O foco volta ao botão que reapareceu.
+    expect(focused()).toHaveLength(2);
+
+    // De novo, e confirmar: os dois vão com os produtos da casa; a sacola, como produto novo.
+    await press(button('Usar as 2 sugestões'));
+    await press(button('Confirmar nota'));
+    expect(mockDb.rpcs[0]).toEqual({
+      fn: 'confirm_receipt',
+      args: {
+        p_receipt_id: 'r1',
+        p_items: [
+          expect.objectContaining({ id: 'a', product_id: 'p-queijo' }),
+          expect.objectContaining({ id: 'b', product_id: 'p-det' }),
+          expect.objectContaining({ id: 'c', new_product: { name: 'SACOLA', category: 'limpeza' } }),
+        ],
+      },
+    });
+  });
+
+  it('com uma sugestão só, o próprio item basta: sem o cartão de cima', async () => {
+    seed(receipt({ total: 12 }), cheese(), bag());
+    await open();
+    expect(chip('Usar "Queijo Mussarela"')).toBeDefined();
+    expect(button('Usar as')).toBeUndefined();
+  });
+
+  it('"Manter o nome" num item tira ele da conta', async () => {
+    seed(receipt({ total: 15 }), cheese(), soap(), bag());
+    await open();
+    await press(chip('Manter o nome', card('DETERG YPE NEUTRO 500ML')));
+    expect(button('Usar as')).toBeUndefined();
+    expect(chip('Usar "Queijo Mussarela"')).toBeDefined();
+  });
+
+  it('o item que só o mesmo item reconhece: o único produto da casa dele é sugerido', async () => {
+    mockMarket.products = [{ id: 'p-fatiado', name: 'Queijo Mussarela Fatiado', category: 'laticinios', shelf_life_days: null }];
+    seed(receipt({ total: 10 }), item('a', 'QJO MUSS FAT', 10, { suggested_name: 'QJO MUSS FAT', suggested_category: 'laticinios' }));
+    await open();
+    await press(chip('Usar "Queijo Mussarela Fatiado"'));
+    await press(button('Confirmar nota'));
+    expect((mockDb.rpcs[0].args.p_items as Row[])[0]).toMatchObject({ id: 'a', product_id: 'p-fatiado' });
+  });
+});
+
 describe('a lista de compras na revisão: o mesmo item, de qualquer marca', () => {
   // A lista diz o item sem a marca (ou com a marca da última compra) e a nota traz outra.
   const listItem = (id: string, name: string, category: string, inCart: boolean): Row => ({

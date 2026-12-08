@@ -4,7 +4,7 @@
 // lista de compras ("Banana", "Bananas", "Banana Prata Kg").
 
 import { listNameKey } from './listLinks';
-import { LOOSE_UNITS, OTHER_THING, PACKAGING, singular } from './nameWords';
+import { LOOSE_UNITS, OTHER_THING, PACKAGING, sameSpelling, singular } from './nameWords';
 import { normalizeSearch } from './search';
 import { convertQuantity } from './units';
 
@@ -106,7 +106,7 @@ interface Part {
 interface Parsed {
   /** O mesmo para grafias diferentes do mesmo nome. */
   key: string;
-  /** As palavras que dizem o que é o item, na ordem, como escritas (sem acento). */
+  /** As palavras que dizem o que é o item, na ordem, como escritas (sem acento; a grafia de SPELLINGS, em nameWords). */
   words: string[];
   /** As palavras no singular, na ordem do nome. */
   order: string;
@@ -209,7 +209,8 @@ function parseName(name: string): Parsed {
       if (VERSION_WORDS.has(token) && isNumber(next)) versionWords.push(token);
       // Colada por hífen na palavra de antes ("Couve-flor", "Coca-Cola").
       const joined = hyphenated.has(i) && lastWord === i - 1;
-      parts.push({ text: token, kind: 'word', ...(joined ? { joined } : {}) });
+      // Uma grafia só para a mesma palavra ("Muçarela" é "Mussarela"): os dois nomes ficam iguais.
+      parts.push({ text: sameSpelling(token), kind: 'word', ...(joined ? { joined } : {}) });
       lastWord = i;
     }
   }

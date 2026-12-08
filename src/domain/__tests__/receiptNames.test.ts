@@ -1,6 +1,20 @@
 import { describe, expect, it } from '@jest/globals';
 
-import { houseNameOverride, keptName, noteNames, sameProduct, typedNameActions, typedNameOverride, withEntry } from '../receiptNames';
+import {
+  bulkSuggestionButton,
+  bulkUndoButton,
+  bulkUsedText,
+  houseNameOverride,
+  keptName,
+  noteNames,
+  productsByItem,
+  receiptNameSuggestion,
+  sameItemProduct,
+  sameProduct,
+  typedNameActions,
+  typedNameOverride,
+  withEntry,
+} from '../receiptNames';
 import type { ItemOverride } from '../receiptReview';
 import { existingNameLabel, indexNames, type NameCandidate } from '../similarNames';
 
@@ -194,5 +208,49 @@ describe('withEntry', () => {
     expect('r2' in without).toBe(false);
     // O original não muda.
     expect(Object.keys(before)).toEqual(['r1', 'r2']);
+  });
+});
+
+describe('sameItemProduct: o único produto da casa do mesmo item', () => {
+  const catalog = (...list: [id: string, name: string, category: string][]) =>
+    productsByItem(list.map(([id, name, category]) => ({ id, name, category })));
+
+  it('a nota abreviada e o produto da casa por extenso: o mesmo item, sugerido', () => {
+    const byItem = catalog(['p1', 'Queijo Mussarela Fatiado', 'laticinios']);
+    expect(sameItemProduct('QJO MUSS FAT', 'laticinios', byItem)).toMatchObject({ name: 'Queijo Mussarela Fatiado', productId: 'p1', confident: true });
+    // Outro tipo (a ralada) não é o mesmo item.
+    expect(sameItemProduct('QJO MUSS RALADO', 'laticinios', byItem)).toBeNull();
+  });
+
+  it('dois produtos do mesmo item (duas marcas de arroz): não diz qual', () => {
+    const byItem = catalog(['p1', 'Arroz Camil 5kg', 'graos'], ['p2', 'Arroz Tio João 5kg', 'graos']);
+    expect(sameItemProduct('ARROZ PRATO FINO 5KG', 'graos', byItem)).toBeNull();
+  });
+
+  it('o produto com marca só serve à nota com a marca dele; tamanhos diferentes, nunca', () => {
+    const byItem = catalog(['p1', 'Arroz Camil 5kg', 'graos']);
+    expect(sameItemProduct('ARROZ CAMIL T1 5KG', 'graos', byItem)).toMatchObject({ productId: 'p1' });
+    expect(sameItemProduct('ARROZ TIO JOAO 5KG', 'graos', byItem)).toBeNull();
+    expect(sameItemProduct('ARROZ CAMIL 1KG', 'graos', byItem)).toBeNull();
+  });
+
+  it('o produto sem marca é o item de qualquer marca', () => {
+    const byItem = catalog(['p1', 'Detergente', 'limpeza']);
+    expect(sameItemProduct('DETERG YPE NEUTRO 500ML', 'limpeza', byItem)).toMatchObject({ productId: 'p1' });
+  });
+
+  it('a sugestão de sempre vem antes; sem ela, o mesmo item', () => {
+    const house = indexNames([candidate('Queijo Mussarela', 'produto', { productId: 'p1', category: 'laticinios' })]);
+    const byItem = catalog(['p1', 'Queijo Mussarela', 'laticinios'], ['p2', 'Detergente', 'limpeza']);
+    expect(receiptNameSuggestion('QUEIJO MUCARELA', 'laticinios', house, byItem)).toMatchObject({ productId: 'p1', closeness: 'igual' });
+    expect(receiptNameSuggestion('DETERG YPE 500ML', 'limpeza', house, byItem)).toMatchObject({ productId: 'p2' });
+    expect(receiptNameSuggestion('ESPONJA', 'limpeza', house, byItem)).toBeNull();
+  });
+
+  it('os textos do "Usar as N sugestões"', () => {
+    expect(bulkSuggestionButton(3)).toBe('Usar as 3 sugestões');
+    expect(bulkUsedText(3)).toBe('3 itens passaram a usar o nome da casa.');
+    expect(bulkUsedText(1)).toBe('1 item passou a usar o nome da casa.');
+    expect(bulkUndoButton(3)).toBe('Desfazer os 3');
   });
 });
