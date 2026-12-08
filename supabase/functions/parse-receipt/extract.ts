@@ -127,16 +127,16 @@ export function imagePathsError(paths: unknown[], householdId: string): { error:
 /** O que a linha da nota guarda das fotos (receipts.image_path e extra_image_paths) e o que sai do bucket agora. */
 export interface PhotosAfterRead {
   row: { image_path: string | null; extra_image_paths: string[] };
-  /** As fotos a apagar do bucket "receipts" antes de gravar a nota. */
+  /** As fotos a apagar do bucket "receipts" logo depois da leitura, antes de gravar a nota ou de recusá-la. */
   remove: string[];
 }
 
 /**
- * As fotos depois de uma leitura que deu nota. A que mostra o CPF de alguém (shows_cpf) não fica nem no rascunho:
- * todas saem do bucket na hora, e a nota nasce sem foto. As outras ficam no rascunho, a primeira em image_path e as
- * demais, em ordem, em extra_image_paths, só até a confirmação: o banco tira da nota confirmada a referência às
- * fotos (receipts_forget_photos), e a varredura de hora em hora apaga o arquivo que nenhuma nota aponta
- * (receipt_photos_to_forget).
+ * As fotos depois da leitura. A que mostra o CPF de alguém (shows_cpf) não fica nem no rascunho: todas saem do
+ * bucket na hora, também quando a leitura não vira nota, e a nota nasce sem foto. As outras ficam no rascunho, a
+ * primeira em image_path e as demais, em ordem, em extra_image_paths, só até a confirmação: o banco tira da nota
+ * confirmada a referência às fotos (receipts_forget_photos), e a varredura de hora em hora apaga o arquivo que
+ * nenhuma nota aponta (receipt_photos_to_forget).
  */
 export function photosAfterRead(paths: readonly string[], showsCpf: boolean): PhotosAfterRead {
   if (showsCpf || !paths.length) return { row: { image_path: null, extra_image_paths: [] }, remove: [...paths] };

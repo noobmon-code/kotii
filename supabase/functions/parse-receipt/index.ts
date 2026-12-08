@@ -296,6 +296,18 @@ Deno.serve(async (req) => {
     if (err instanceof ExtractionError) return json({ error: err.message }, err.status);
     throw err;
   }
+
+  // A foto com o CPF de alguém não fica nem no rascunho: sai do bucket já, logo depois da leitura, e a nota nasce
+  // sem ela. Também quando a leitura não vira nota (a imagem que não é nota, os prints sem os itens): o app apaga
+  // as fotos de uma resposta de erro, mas o CPF não fica esperando por ele. A falha fica só no log, sem caminho nem
+  // CPF (a varredura de hora em hora apaga o arquivo que nenhuma nota aponta).
+  const photos = photosAfterRead(imagePaths as string[], extracted.shows_cpf);
+  if (photos.remove.length) {
+    // Nem a falha que o Storage joga, em vez de devolver, derruba a leitura que já deu certo.
+    const removed = await db.storage.from('receipts').remove(photos.remove).catch((error: unknown) => ({ error }));
+    if (removed.error) console.warn(`parse-receipt: ${photos.remove.length} photos showing a CPF not removed after the read`);
+  }
+
   if (!extracted.is_receipt) {
     if (productQuotaOver) return json({ error: `${productQuotaOver} Esta foto foi lida como nota, e não parece ser uma.`, code: PRODUCT_QUOTA }, 422);
     return json({ error: 'A imagem não parece ser uma nota fiscal de compra.' }, 422);
@@ -315,15 +327,6 @@ Deno.serve(async (req) => {
       { error: 'Não achei os itens da nota nas imagens. Mande de novo junto com a lista de itens (nos prints da Sefaz ou na foto do papel).', code: NO_ITEMS },
       422,
     );
-  }
-
-  // A foto com o CPF de alguém não fica nem no rascunho: sai do bucket já, e a nota nasce sem ela. A falha fica só
-  // no log, sem caminho nem CPF (a varredura de hora em hora apaga o arquivo que nenhuma nota aponta).
-  const photos = photosAfterRead(imagePaths as string[], extracted.shows_cpf);
-  if (photos.remove.length) {
-    // Nem a falha que o Storage joga, em vez de devolver, derruba a leitura que já deu certo.
-    const removed = await db.storage.from('receipts').remove(photos.remove).catch((error: unknown) => ({ error }));
-    if (removed.error) console.warn(`parse-receipt: ${photos.remove.length} photos showing a CPF not removed after the read`);
   }
 
   try {

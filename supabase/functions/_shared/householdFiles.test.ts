@@ -1,6 +1,8 @@
 import { assertEquals, assertRejects } from '@std/assert';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 import {
+  adminForgottenPhotos,
   type BucketApi,
   type CleanupQueue,
   drainCleanupQueue,
@@ -140,4 +142,40 @@ Deno.test('fotos esquecidas: o banco sem a função não varre nada; outro erro 
     remove: () => Promise.reject(new Error('não devia remover')),
   };
   await assertRejects(() => forgetReceiptPhotos(broken), Error, 'banco fora do ar');
+});
+
+Deno.test('fotos esquecidas pela chave secreta: a função do banco, o bucket "receipts" e os caminhos que ela devolve', async () => {
+  const asked: { name: string; args: unknown }[] = [];
+  const removed: { bucket: string; paths: string[] }[] = [];
+  let answer: { data: unknown; error: { code?: string; message?: string } | null } = { data: [], error: null };
+  const admin = {
+    rpc: (name: string, args: unknown) => {
+      asked.push({ name, args });
+      return Promise.resolve(answer);
+    },
+    storage: {
+      from: (bucket: string) => ({
+        remove: (paths: string[]) => {
+          removed.push({ bucket, paths });
+          return Promise.resolve({ data: paths.map((name) => ({ name })), error: null });
+        },
+      }),
+    },
+  } as unknown as SupabaseClient;
+  const photos = adminForgottenPhotos(admin);
+
+  answer = { data: ['casa-1/a.jpg', 7, null, 'casa-1/b.jpg'], error: null };
+  assertEquals(await photos.list(20), ['casa-1/a.jpg', 'casa-1/b.jpg']);
+  assertEquals(asked, [{ name: 'receipt_photos_to_forget', args: { p_limit: 20 } }]);
+  await photos.remove(['casa-1/a.jpg']);
+  assertEquals(removed, [{ bucket: 'receipts', paths: ['casa-1/a.jpg'] }]);
+
+  // O banco antes da migração (o cache da API sem a função, ou o Postgres sem ela): nada a varrer.
+  answer = { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+  assertEquals(await photos.list(20), null);
+  answer = { data: null, error: { code: '42883', message: 'function does not exist' } };
+  assertEquals(await photos.list(20), null);
+  // Outro erro sobe: a varredura não finge que acabou.
+  answer = { data: null, error: { code: '22023', message: 'p_limit must be between 1 and 1000' } };
+  await assertRejects(() => photos.list(20));
 });

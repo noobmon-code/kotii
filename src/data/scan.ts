@@ -23,8 +23,8 @@ export interface ScanPhotos {
 /**
  * Fotos -> envio -> a IA diz o que são. A nota lida guarda as fotos como na leitura de sempre: só no rascunho, e
  * nem nele quando alguma mostra um CPF (a função as apaga); produto, prateleira ou nada, elas saem do armazenamento
- * (a função também as apaga). O erro leva o código da função
- * (FunctionError): com o das fotos de produto no fim do mês, a tela mostra o aviso do limite.
+ * (a função também as apaga). O erro leva o código da função (FunctionError): com o das fotos de produto no fim do
+ * mês, a tela mostra o aviso do limite.
  */
 export async function scanPhotos(householdId: string | undefined, { uris, classify }: ScanPhotos): Promise<ScanReply> {
   if (!householdId) throw new Error('Família não carregada.');
