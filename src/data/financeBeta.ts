@@ -35,7 +35,8 @@ import { useAuth, useHousehold } from '@/lib/auth';
 import { supabase, unwrap } from '@/lib/supabase';
 import type { FinAccount, FinConnection, FinTransaction } from '@/lib/types';
 
-export type BetaFeature = 'finance';
+/** As liberações de beta (beta_access.feature): o consultor financeiro e o Kotii beta com o Jev (data/jevMatch). */
+export type BetaFeature = 'finance' | 'jev';
 
 /** Pessoa e casa abertas; null enquanto a casa não carregou. */
 function useScope(): [string, string] | null {

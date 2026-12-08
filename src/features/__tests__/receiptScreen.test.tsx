@@ -185,6 +185,16 @@ jest.mock('@/data/learnedAbbreviations', () => {
     },
   };
 });
+// O Kotii beta com o Jev tem os testes dele (domain/__tests__/jevMatch.test): aqui, a liberação e as escolhas que o
+// teste der, e as linhas que a tela perguntou.
+const mockJev: { allowed: boolean; matches: unknown; asked: unknown[] } = { allowed: false, matches: null, asked: [] };
+jest.mock('@/data/jevMatch', () => ({
+  useJevAllowed: () => mockJev.allowed,
+  useJevMatches: (_receiptId: string, lines: unknown) => {
+    if (lines) mockJev.asked.push(lines);
+    return { data: mockJev.allowed && lines ? mockJev.matches : undefined };
+  },
+}));
 jest.mock('@/lib/supabase', () => {
   /** O pedido já saiu; a resposta espera quem o teste estiver segurando, ou falha se ele mandou. */
   const answer = async <T,>(request: MockRequest, run: () => T) => {
@@ -4480,5 +4490,61 @@ describe('"Congelou?": a linha de carne ou peixe que vai para a despensa', () =>
     seed(receipt({ total: 12.9 }), item('b', 'ARROZ TIO JOAO 5KG', 12.9, { product_id: 'p-arroz', suggested_name: 'Arroz', suggested_category: 'graos' }));
     await open();
     expect(said(card('ARROZ TIO JOAO 5KG'))).toContain('Validade que o produto aprendeu — ajuste se quiser.');
+  });
+});
+
+describe('Kotii beta: a sugestão do Jev', () => {
+  beforeEach(() => {
+    mockJev.allowed = true;
+    mockJev.asked = [];
+    mockMarket.products = [
+      { id: 'p-oreo', name: 'Biscoito Recheado Oreo', category: 'snacks', shelf_life_days: null },
+      { id: 'p-liza', name: 'Óleo de Soja Liza 900ml', category: 'oleos', shelf_life_days: null },
+    ];
+  });
+  afterEach(() => {
+    mockJev.allowed = false;
+    mockJev.matches = null;
+  });
+
+  it('a escolha do Jev vira a sugestão do item sem nenhuma; a marca da casa que falta na linha barra', async () => {
+    mockJev.matches = [
+      { itemId: 'a', productId: 'p-oreo', probability: 0.97 },
+      { itemId: 'b', productId: 'p-liza', probability: 0.94 },
+    ];
+    seed(receipt({ total: 10 }), item('a', 'BISC OREO 90G', 5), item('b', 'OLEO SOJA SOYA 900ML', 5));
+    await open();
+    // A tela perguntou pelas duas linhas sem produto, com os produtos da casa como candidatos.
+    expect(mockJev.asked.at(-1)).toEqual([
+      expect.objectContaining({ id: 'a', text: 'BISC OREO 90G', options: expect.arrayContaining(['Biscoito Recheado Oreo']) }),
+      expect.objectContaining({ id: 'b', text: 'OLEO SOJA SOYA 900ML' }),
+    ]);
+    expect(page()).toContain('O Jev (beta) acha que é este produto (97%):');
+    expect(chipLabels()).toContain('Usar "Biscoito Recheado Oreo"');
+    // O óleo Soya não é o Liza da casa: a marca do produto não está na linha.
+    expect(chipLabels()).not.toContain('Usar "Óleo de Soja Liza 900ml"');
+
+    await press(chip('Usar "Biscoito Recheado Oreo"'));
+    expect(chipLabels()).toContain('Desfazer');
+    await press(button('Confirmar nota'));
+    expect(mockDb.rpcs[0]).toEqual({
+      fn: 'confirm_receipt',
+      args: {
+        p_receipt_id: 'r1',
+        p_items: [
+          expect.objectContaining({ id: 'a', product_id: 'p-oreo' }),
+          expect.objectContaining({ id: 'b', new_product: expect.objectContaining({ name: 'OLEO SOJA SOYA 900ML' }) }),
+        ],
+      },
+    });
+  });
+
+  it('sem a liberação, nada vai ao Jev e a revisão fica como sempre', async () => {
+    mockJev.allowed = false;
+    mockJev.matches = [{ itemId: 'a', productId: 'p-oreo', probability: 0.97 }];
+    seed(receipt({ total: 5 }), item('a', 'BISC OREO 90G', 5));
+    await open();
+    expect(mockJev.asked).toEqual([]);
+    expect(page()).not.toContain('O Jev (beta)');
   });
 });
