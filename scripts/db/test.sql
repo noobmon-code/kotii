@@ -3354,7 +3354,7 @@ begin
     raise exception 'FAIL: granted an unknown feature';
   exception when check_violation then null;
   end;
-  -- O Kotii beta com o Jev (20261208120000_jev_beta.sql) é a outra liberação aceita.
+  -- O Kotii beta com o Jev (20261208004414_jev_beta.sql) é a outra liberação aceita.
   insert into public.beta_access (user_id, household_id, feature)
   values ('00000000-0000-0000-0000-000000000017', current_setting('test.hh_k')::uuid, 'jev');
   delete from public.beta_access where feature = 'jev';
