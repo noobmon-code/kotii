@@ -2,11 +2,22 @@
 // mercado tem um nome padrão, o mesmo nas casas que não deram outro. O nome fantasia da Receita entra sozinho; o
 // resto (sem nome fantasia, cadastro de pessoa, sem resposta da Receita) espera a moderação, que escolhe o nome
 // ou fica com o da nota. A tela é app/moderacao; aqui, o que ela mostra de cada CNPJ. Puro.
+//
+// Os números de poucas casas não chegam à moderação (decisão do dono em 08/12/2026,
+// 20261208130400_store_review_small_counts.sql): abaixo de REVIEW_MIN_HOUSEHOLDS casas o banco manda o número de
+// casas como null, e o apelido que menos casas deram nem vem. O app aplica a mesma regra de novo
+// (reviewFromServer), para o banco que ainda não tem essa migração.
 
 import { formatCnpj, STORE_NAME_MAX } from './storeName';
 
 /** O que a consulta à Receita (BrasilAPI) deu. */
 export type ReceitaStatus = 'pendente' | 'ok' | 'sem_fantasia' | 'pessoa' | 'sem_dados' | 'nao_achou' | 'erro';
+
+/**
+ * Abaixo deste número de casas, a moderação não vê quantas são ("menos de 5") nem os apelidos que elas deram: com
+ * tão poucas, daria para adivinhar que casa é. O mesmo 5 da store_names_for_review (um teste lê a migração).
+ */
+export const REVIEW_MIN_HOUSEHOLDS = 5;
 
 /** Um CNPJ, como a store_names_for_review devolve. */
 export interface StoreNameReview {
@@ -23,9 +34,12 @@ export interface StoreNameReview {
   /** O nome impresso nas notas, o mais comum entre as casas. */
   note_name: string | null;
   address: string | null;
-  /** Em quantas casas o mercado está. */
-  households: number;
-  /** Os nomes que as casas deram ao mercado, com quantas deram cada um (nunca quais). Sem CPF, como o da nota. */
+  /** Em quantas casas o mercado está; null: em menos de REVIEW_MIN_HOUSEHOLDS (o banco não diz quantas). */
+  households: number | null;
+  /**
+   * Os nomes que as casas deram ao mercado, com quantas deram cada um (nunca quais), só os que REVIEW_MIN_HOUSEHOLDS
+   * casas ou mais deram. Sem CPF, como o da nota.
+   */
   nicknames: { name: string; households: number }[];
   /** Os nomes padrão das outras lojas da mesma empresa (a raiz do CNPJ), com quantas lojas têm cada um. */
   company_names: { name: string; stores: number }[];
@@ -43,6 +57,7 @@ export const REVIEW_GROUP_LABELS: Record<ReviewGroup, string> = {
 export const MODERATION_TITLE = 'Nomes dos mercados';
 export const MODERATION_ABOUT =
   'O nome padrão vale em todas as casas que não deram outro nome ao mercado. O nome fantasia da Receita entra sozinho; aqui ficam os CNPJs sem ele.';
+export const MODERATION_SMALL_COUNTS = `Abaixo de ${REVIEW_MIN_HOUSEHOLDS} casas, o número aparece como "menos de ${REVIEW_MIN_HOUSEHOLDS}", e só aparecem os apelidos que ${REVIEW_MIN_HOUSEHOLDS} casas ou mais deram: com menos, daria para adivinhar que casa é.`;
 export const MODERATION_ONLY = 'Só a moderação vê esta tela.';
 export const MODERATION_NAME_LABEL = 'Nome padrão';
 export const MODERATION_EMPTY: Record<ReviewGroup, string> = {
@@ -50,6 +65,25 @@ export const MODERATION_EMPTY: Record<ReviewGroup, string> = {
   consultando: 'Nenhum CNPJ esperando a Receita.',
   decididos: 'Nenhum mercado com nome padrão ainda.',
 };
+
+/** Um número de casas que pode ser mostrado: de REVIEW_MIN_HOUSEHOLDS em diante; abaixo (ou nenhum), null. */
+function shownHouseholds(households: unknown): number | null {
+  return typeof households === 'number' && Number.isFinite(households) && households >= REVIEW_MIN_HOUSEHOLDS ? households : null;
+}
+
+/**
+ * O CNPJ como a tela usa: as listas sempre presentes, e a regra das poucas casas aplicada de novo, para o banco que
+ * ainda não tem a migração que a aplica (o número de casas abaixo de REVIEW_MIN_HOUSEHOLDS vira null, e o apelido
+ * que menos casas deram sai).
+ */
+export function reviewFromServer(row: StoreNameReview): StoreNameReview {
+  return {
+    ...row,
+    households: shownHouseholds(row.households),
+    nicknames: (row.nicknames ?? []).filter((nickname) => shownHouseholds(nickname.households) !== null),
+    company_names: row.company_names ?? [],
+  };
+}
 
 /**
  * A aba do CNPJ: com nome padrão, ou já revisado (também sem nome), "Com nome"; esperando a Receita, "Na Receita";
@@ -66,11 +100,15 @@ export function reviewTitle(row: Pick<StoreNameReview, 'name' | 'note_name' | 'c
   return row.name ?? row.note_name ?? `CNPJ ${formatCnpj(row.cnpj)}`;
 }
 
-/** Os CNPJs de uma aba, primeiro os que estão em mais casas, depois pelo título. */
+/**
+ * Os CNPJs de uma aba, primeiro os que estão em mais casas (os de menos de REVIEW_MIN_HOUSEHOLDS, sem o número, vêm
+ * depois, todos juntos), depois pelo título.
+ */
 export function reviewRows(rows: readonly StoreNameReview[], group: ReviewGroup): StoreNameReview[] {
+  const households = (row: StoreNameReview) => shownHouseholds(row.households) ?? 0;
   return rows
     .filter((row) => reviewGroup(row) === group)
-    .sort((a, b) => b.households - a.households || reviewTitle(a).localeCompare(reviewTitle(b), 'pt-BR') || a.cnpj.localeCompare(b.cnpj));
+    .sort((a, b) => households(b) - households(a) || reviewTitle(a).localeCompare(reviewTitle(b), 'pt-BR') || a.cnpj.localeCompare(b.cnpj));
 }
 
 /** Quantos CNPJs há em cada aba. */
@@ -80,9 +118,10 @@ export function reviewCounts(rows: readonly StoreNameReview[]): Record<ReviewGro
   return counts;
 }
 
-/** "CNPJ 47.508.411/0001-56 · em 2 casas". */
+/** "CNPJ 47.508.411/0001-56 · em 7 casas"; sem o número (menos de 5), "· em menos de 5 casas". */
 export function reviewSubtitle(row: Pick<StoreNameReview, 'cnpj' | 'households'>): string {
-  return `CNPJ ${formatCnpj(row.cnpj)} · em ${row.households} ${row.households === 1 ? 'casa' : 'casas'}`;
+  const households = shownHouseholds(row.households);
+  return `CNPJ ${formatCnpj(row.cnpj)} · em ${households ?? `menos de ${REVIEW_MIN_HOUSEHOLDS}`} casas`;
 }
 
 /** O que a Receita disse. */
@@ -112,11 +151,14 @@ export function legalNameLine(row: Pick<StoreNameReview, 'receita_name' | 'note_
   return row.receita_name && row.receita_name !== row.note_name ? `Razão social: ${row.receita_name}` : null;
 }
 
-/** "Apelidos nas casas: Pão de Açúcar (2 casas), Pão de Açúcar Miramar". */
+/**
+ * "Apelidos nas casas: Pão de Açúcar (7 casas), Pão de Açúcar Miramar (5 casas)": só os que REVIEW_MIN_HOUSEHOLDS
+ * casas ou mais deram, então sempre com o número.
+ */
 export function nicknamesLine(row: Pick<StoreNameReview, 'nicknames'>): string | null {
-  if (!row.nicknames.length) return null;
-  const names = row.nicknames.map((n) => (n.households > 1 ? `${n.name} (${n.households} casas)` : n.name));
-  return `Apelidos nas casas: ${names.join(', ')}`;
+  const shown = row.nicknames.filter((n) => shownHouseholds(n.households) !== null);
+  if (!shown.length) return null;
+  return `Apelidos nas casas: ${shown.map((n) => `${n.name} (${n.households} casas)`).join(', ')}`;
 }
 
 /**
@@ -137,12 +179,13 @@ export function decisionLine(row: Pick<StoreNameReview, 'name' | 'source' | 'rev
 }
 
 /**
- * O nome que o campo já traz: o padrão de agora; senão o apelido que mais casas deram; senão o nome fantasia da
- * Receita, se couber; senão nada.
+ * O nome que o campo já traz: o padrão de agora; senão o apelido que mais casas deram (só contam os de
+ * REVIEW_MIN_HOUSEHOLDS casas ou mais); senão o nome fantasia da Receita, se couber; senão nada.
  */
 export function suggestedName(row: Pick<StoreNameReview, 'name' | 'nicknames' | 'receita_trade_name'>): string {
   if (row.name) return row.name;
-  if (row.nicknames.length) return row.nicknames[0].name;
+  const nickname = row.nicknames.find((n) => shownHouseholds(n.households) !== null);
+  if (nickname) return nickname.name;
   if (row.receita_trade_name && [...row.receita_trade_name].length <= STORE_NAME_MAX) return row.receita_trade_name;
   return '';
 }
