@@ -14445,7 +14445,8 @@ begin
   assert (select name from public.stores where id = current_setting('test.n_cbd')::uuid) = 'COMPANHIA BRASILEIRA DE DISTRIBUICAO', 'the store keeps its note name';
 end $$;
 
--- A moderação vê o CNPJ com o nome da nota, o endereço, em quantas casas está e os apelidos, sem saber de quem.
+-- A moderação vê o CNPJ com o nome da nota, o endereço e o que a Receita disse. Em quantas casas está e os apelidos
+-- que as casas deram, só de 5 casas em diante (o bloco "poucas casas" mais abaixo); aqui são duas.
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
 do $$
@@ -14455,8 +14456,8 @@ begin
   select * into rv from public.store_names_for_review() where cnpj = '47508411000156';
   assert rv.note_name = 'COMPANHIA BRASILEIRA DE DISTRIBUICAO', 'the note name';
   assert rv.address = 'Av. Epitácio Pessoa, 4200', 'the address';
-  assert rv.households = 2, 'in two households';
-  assert rv.nicknames = '[{"name": "Pão de Açúcar Miramar", "households": 1}]'::jsonb, 'the nickname and how many gave it, never who';
+  assert rv.households is null, 'in fewer than 5 households: no count';
+  assert rv.nicknames = '[]'::jsonb, 'the nickname of one household is not returned';
   assert rv.receita_status = 'sem_fantasia' and rv.name is null, 'and what the Receita said';
 
   perform public.review_store_name('47508411000156', '  Pão de   Açúcar ');
@@ -14813,11 +14814,91 @@ declare
 begin
   select * into rv from public.store_names_for_review() where cnpj = '31345678000195';
   assert rv.note_name = 'JOSE DA SILVA', 'the note name without the CPF';
-  assert rv.nicknames = '[{"name": "Zé da esquina", "households": 1}]'::jsonb, 'the nickname without the CPF';
+  -- O apelido sem o CPF, de 5 casas, está no bloco "poucas casas" abaixo; este é de uma casa só.
+  assert rv.nicknames = '[]'::jsonb and rv.households is null, 'a nickname of one household is not returned, nor the count';
   assert rv.company_names = '[]'::jsonb, 'no other store of the company';
   select * into rv from public.store_names_for_review() where cnpj = '47508411000156';
   assert rv.company_names = '[{"name": "Pão de Açúcar", "stores": 2}, {"name": "Extra", "stores": 1}]'::jsonb,
     'the standard names of the other stores of the company, and how many have each';
+end $$;
+reset role;
+
+-- Poucas casas (decisão do dono em 08/12/2026, 20261208130400_store_review_small_counts.sql): abaixo de 5 casas, a
+-- moderação não vê quantas são, nem o apelido que menos de 5 casas deram. Um mercado em 4 casas, depois em 5, 6 e
+-- 7; o mesmo apelido dado por 3 casas, por uma quarta com o CPF no nome (o mesmo texto que a moderação vê) e por
+-- uma quinta em maiúsculas; e outro dado por uma casa só.
+\set user_n4 '00000000-0000-0000-0000-0000000002f6'
+\set user_n5 '00000000-0000-0000-0000-0000000002f7'
+\set user_n6 '00000000-0000-0000-0000-0000000002f8'
+\set user_n7 '00000000-0000-0000-0000-0000000002f9'
+insert into auth.users (id) values (:'user_n4'), (:'user_n5'), (:'user_n6'), (:'user_n7');
+do $$
+begin
+  assert (select prosecdef and proconfig = array['search_path=""'] from pg_proc
+            where oid = 'public.store_names_for_review()'::regprocedure),
+    'the review list runs as the owner, with an empty search_path';
+  assert has_function_privilege('authenticated', 'public.store_names_for_review()', 'execute'), 'a signed-in moderator calls it';
+  assert not has_function_privilege('anon', 'public.store_names_for_review()', 'execute'), 'anon does not';
+  assert not has_function_privilege('public', 'public.store_names_for_review()', 'execute'), 'nor everyone (PUBLIC)';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_n4', false) \gset
+select (public.create_household('Casa da Lia', 'Lia')).id as hh_n4 \gset
+select set_config('request.jwt.claim.sub', :'user_n5', false) \gset
+select (public.create_household('Casa do Rui', 'Rui')).id as hh_n5 \gset
+select set_config('request.jwt.claim.sub', :'user_n6', false) \gset
+select (public.create_household('Casa da Bel', 'Bel')).id as hh_n6 \gset
+select set_config('request.jwt.claim.sub', :'user_n7', false) \gset
+select (public.create_household('Casa do Gus', 'Gus')).id as hh_n7 \gset
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+select set_config('request.jwt.claim.sub', :'user_n2', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Vendinha da Esquina' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n3', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Vendinha da Esquina' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n4', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Vendinha da Esquina' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+do $$
+declare
+  rv record;
+begin
+  select * into rv from public.store_names_for_review() where cnpj = '57345678000195';
+  assert rv.households is null, 'in 4 households: fewer than 5, no count';
+  assert rv.nicknames = '[]'::jsonb, 'a nickname of 3 households is not returned';
+  assert rv.note_name = 'MERCADINHO BOA VISTA LTDA' and rv.address = 'Rua das Flores, 12',
+    'what the note printed still shows: it is the store''s, not written by a household';
+end $$;
+select set_config('request.jwt.claim.sub', :'user_n5', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Vendinha da Esquina CPF 123.456.789-01' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+do $$
+declare
+  rv record;
+begin
+  select * into rv from public.store_names_for_review() where cnpj = '57345678000195';
+  assert rv.households = 5, 'from 5 households on, the count';
+  assert rv.nicknames = '[]'::jsonb, 'a nickname of 4 households is not returned, even with the store in 5';
+end $$;
+select set_config('request.jwt.claim.sub', :'user_n6', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'VENDINHA DA ESQUINA' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n7', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Mercadinho do Tio' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+do $$
+declare
+  rv record;
+begin
+  select * into rv from public.store_names_for_review() where cnpj = '57345678000195';
+  assert rv.households = 7, 'in 7 households';
+  assert rv.nicknames = '[{"name": "Vendinha da Esquina", "households": 5}]'::jsonb,
+    'the nickname of 5 households (one with the CPF, one in capitals), as most wrote it; the one of a single household is not returned';
 end $$;
 reset role;
 set role authenticated;
@@ -14875,8 +14956,8 @@ begin
 end $$;
 reset role;
 delete from public.shared_prices where store_cnpj in ('44555666000122', '44555666000203', '33444555000111');
-delete from public.households where id in (:'hh_n1', :'hh_n2', :'hh_n3');
-delete from auth.users where id in (:'user_n1', :'user_n2', :'user_n3');
+delete from public.households where id in (:'hh_n1', :'hh_n2', :'hh_n3', :'hh_n4', :'hh_n5', :'hh_n6', :'hh_n7');
+delete from auth.users where id in (:'user_n1', :'user_n2', :'user_n3', :'user_n4', :'user_n5', :'user_n6', :'user_n7');
 do $$
 begin
   assert not exists (select 1 from public.moderators), 'the moderator goes with the account';
