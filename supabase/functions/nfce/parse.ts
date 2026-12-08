@@ -5,6 +5,7 @@
 // data em "Emissão:". Sem rede: testado em parse.test.ts.
 
 import { storeCodeKey } from '../_shared/storeCode.ts';
+import { noteStoreName } from '../_shared/storeNameCpf.ts';
 
 export interface NfcePage {
   store: { name: string | null; cnpj: string | null; address: string | null };
@@ -102,7 +103,9 @@ export function parseNfceHtml(html: string): NfcePage {
   const when = plain.match(/Emiss[ãa]o:?\s*(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?/i);
 
   return {
-    store: { name: name ? textOf(name[1]) || null : null, cnpj: cnpj && cnpj.length === 14 ? cnpj : null, address },
+    // O nome sem o CPF que a razão social do MEI às vezes traz (_shared/storeNameCpf.ts): ele não vai para o app,
+    // para a loja da casa nem para a leitura do servidor. Só o CPF não é nome.
+    store: { name: name ? noteStoreName(textOf(name[1])) : null, cnpj: cnpj && cnpj.length === 14 ? cnpj : null, address },
     issuedAtLocal: when ? `${when[3]}-${when[2]}-${when[1]}T${when[4]}:${when[5]}:${when[6] ?? '00'}` : null,
     total: totalMatch ? parseBRNumber(totalMatch[1]) : null,
     items,

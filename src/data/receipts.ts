@@ -20,6 +20,7 @@ import type { FreezeKind } from '@/domain/freezer';
 import { MAX_RECEIPT_PHOTOS, tooManyPhotosMessage } from '@/domain/receiptPhotos';
 import type { ConfirmItem } from '@/domain/receiptReview';
 import { weighedLine } from '@/domain/receiptWeight';
+import { noteStoreName } from '@/domain/storeNameCpf';
 import { isDeadlock } from '@/lib/databaseErrors';
 import { supabase, unwrap } from '@/lib/supabase';
 import type { Receipt, ReceiptItem, Unit } from '@/lib/types';
@@ -381,17 +382,22 @@ async function findUnnamedStore(name: string): Promise<{ id: string } | null> {
   }
 }
 
-/** Mercado pelo CNPJ (ou nome), criando se ainda não existe, como na leitura por foto. */
+/**
+ * Mercado pelo CNPJ (ou nome), criando se ainda não existe, como na leitura por foto. O nome sem o CPF que a razão
+ * social do MEI às vezes traz (domain/storeNameCpf): é assim que o banco o guarda, e o mercado sem CNPJ só é achado
+ * de novo pelo nome guardado. Só o CPF não é nome.
+ */
 async function findOrCreateStore(store: { name: string | null; cnpj: string | null; address: string | null }) {
-  if (!store.name && !store.cnpj) return null;
+  const name = noteStoreName(store.name);
+  if (!name && !store.cnpj) return null;
   const existing = store.cnpj
     ? (unwrap(await supabase.from('stores').select('id').eq('cnpj', store.cnpj).limit(1).maybeSingle()) as { id: string } | null)
-    : await findUnnamedStore(store.name!);
+    : await findUnnamedStore(name!);
   if (existing) return existing.id;
   const created = unwrap(
     await supabase
       .from('stores')
-      .insert({ name: store.name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
+      .insert({ name: name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
       .select('id')
       .single(),
   ) as { id: string };

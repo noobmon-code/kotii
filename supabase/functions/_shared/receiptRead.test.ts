@@ -80,6 +80,18 @@ Deno.test('receiptRead: o código de barras só vai como os 14 dígitos de share
   assertEquals(read.lines.filter((l) => 'gtin' in l).length, 2);
 });
 
+Deno.test('receiptRead: o nome do mercado vai sem o CPF que a razão social do MEI traz; só o CPF fica vazio', () => {
+  const named = (storeName: string | null) =>
+    receiptRead({ householdId: 'h1', source: 'qrcode', accessKey: KEY, cnpj: '11222333000181', storeName, purchasedOn: '2026-10-09', lines: [] })
+      .store_name;
+  assertEquals(named('JOAO DA SILVA 12345678901'), 'JOAO DA SILVA');
+  assertEquals(named('  JOAO   DA SILVA  CPF 123.456.789-01  '), 'JOAO DA SILVA');
+  // O espaço sem quebra vira espaço antes: o CPF escrito com ele também sai.
+  assertEquals(named('JOAO\u00a0123\u00a0456\u00a0789\u00a001'), 'JOAO');
+  assertEquals(named('123.456.789-01'), null);
+  assertEquals(named('ATACADAO 11.222.333/0001-81'), 'ATACADAO 11.222.333/0001-81');
+});
+
 Deno.test('receiptRead: chave, CNPJ, nome e dia que não servem ficam vazios', () => {
   const read = receiptRead({
     householdId: 'h1',

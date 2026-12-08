@@ -40,6 +40,7 @@ import { publishableKey, secretKey } from '../_shared/apiKeys.ts';
 import { ExtractionError, extractStructured, mediaTypeOf, toVisionImage, visionConfig } from '../_shared/vision.ts';
 import { ALLOWED_HEADERS, callerHeaders } from '../_shared/caller.ts';
 import { forgetReceiptRead, insertWithRead, receiptRead, saoPauloDay, saveReceiptRead } from '../_shared/receiptRead.ts';
+import { noteStoreName } from '../_shared/storeNameCpf.ts';
 import {
   duplicateBeforeRead,
   existingOnConflict,
@@ -97,7 +98,10 @@ async function findOrCreateStore(
   db: SupabaseClient,
   store: { name: string | null; cnpj: string | null; address: string | null },
 ): Promise<string | null> {
-  if (!store.name && !store.cnpj) return null;
+  // O nome como o banco o guarda, sem o CPF do MEI (_shared/storeNameCpf.ts): a loja sem CNPJ só é achada de novo
+  // pelo nome guardado.
+  const name = noteStoreName(store.name);
+  if (!name && !store.cnpj) return null;
 
   // Sem CNPJ, pelo nome, comparado aqui: num ILIKE, "%", "_" e "*" no nome
   // que a IA leu seriam curingas e casariam com qualquer loja da casa.
@@ -118,7 +122,7 @@ async function findOrCreateStore(
       }
       if (result.error) throw result.error;
       const unnamed = (result.data ?? []) as unknown as { id: string; name: string; printed_name?: string | null }[];
-      const existing = storeWithName(unnamed, store.name!);
+      const existing = storeWithName(unnamed, name!);
       if (existing) return existing.id;
       if (unnamed.length < STORE_PAGE) break;
     }
@@ -126,7 +130,7 @@ async function findOrCreateStore(
 
   const { data, error } = await db
     .from('stores')
-    .insert({ name: store.name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
+    .insert({ name: name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
     .select('id')
     .single();
   if (error) throw error;

@@ -47,6 +47,17 @@ Deno.test('lê mercado, itens, total e data da consulta pública', () => {
   ]);
 });
 
+Deno.test('o nome do mercado sai sem o CPF que a razão social do MEI traz; só o CPF não é nome', () => {
+  const named = (topo: string) => parseNfceHtml(PAGE.replace('SUPERMERCADO BOM PRE&Ccedil;O LTDA', topo)).store.name;
+  assertEquals(named('JO&Atilde;O DA SILVA 12345678901'), 'JOÃO DA SILVA');
+  // O espaço sem quebra da página (&nbsp;) vira espaço antes: o CPF também é achado assim.
+  assertEquals(named('JOAO DA SILVA&nbsp;123&nbsp;456&nbsp;789&nbsp;01'), 'JOAO DA SILVA');
+  assertEquals(named('JOAO DA SILVA (CPF: 123.456.789-01)'), 'JOAO DA SILVA');
+  assertEquals(named('123.456.789-01'), null);
+  // O CNPJ e o resto do nome ficam como a página mostra.
+  assertEquals(named('MERCADO BOM 12.345.678/0001-99'), 'MERCADO BOM 12.345.678/0001-99');
+});
+
 Deno.test('o código do produto vem pela chave do banco, com as letras: dois códigos diferentes não viram o mesmo', () => {
   const row = (code: string) => `
     <tr><td><span class="txtTit">ITEM</span><span class="RCod">${code}</span>

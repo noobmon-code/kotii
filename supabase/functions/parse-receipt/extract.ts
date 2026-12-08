@@ -5,6 +5,7 @@ import { cnpjFromAccessKey, isValidAccessKey, isValidCnpj } from '../_shared/fis
 import { sharedGtin } from '../_shared/gtin.ts';
 import type { ReadLine } from '../_shared/receiptRead.ts';
 import { storeCodeKey } from '../_shared/storeCode.ts';
+import { noteStoreName } from '../_shared/storeNameCpf.ts';
 
 export const UNITS = ['un', 'kg', 'g', 'l', 'ml'] as const;
 
@@ -431,7 +432,9 @@ export function cleanReceipt(
   }
 
   return {
-    storeName: extracted.store_name?.trim() || null,
+    // Sem o CPF que a razão social do MEI às vezes traz (_shared/storeNameCpf.ts): nem a loja da casa nem a leitura
+    // do servidor o guardam. Só o CPF não é nome.
+    storeName: noteStoreName(extracted.store_name),
     cnpj,
     address: extracted.address?.trim() || null,
     purchasedAt,
