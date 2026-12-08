@@ -183,16 +183,21 @@ export interface AppDashboard {
   today: string;
   /**
    * `inHousehold` vem null quando as contas sem casa (o total menos ela, o que a tela mostra) são menos de 5: a
-   * diferença daria o número delas de volta.
+   * diferença daria o número delas de volta. `confirmed` (a tela não mostra) vem null quando ela ou as contas que não
+   * confirmaram o e-mail (o total menos ela) são de 1 a 4.
    */
   accounts: { total: number; new7d: number; new30d: number; confirmed: SmallCount; inHousehold: SmallCount };
   active: { d1: number; d7: number; d30: number };
   retention: { eligible: number; returned: SmallCount };
-  /** `peopleWithoutApp` e `pets` são fichas: null quando vêm de menos de 5 casas. */
+  /**
+   * `peopleWithoutApp` e `pets` são fichas: null quando vêm de menos de 5 casas. `members` (pessoas nas casas, uma
+   * vez por casa de cada uma; a tela não mostra) vem null quando daria de volta um número escondido: as contas sem
+   * casa, as casas com 2 ou mais pessoas ou as casas a mais de quem tem mais de uma.
+   */
   households: {
     total: number;
     shared: SmallCount;
-    members: number;
+    members: SmallCount;
     peopleWithoutApp: SmallCount;
     pets: SmallCount;
     new30d: number;
@@ -382,7 +387,7 @@ export function parseAppDashboard(raw: unknown): AppDashboard {
     households: {
       total: count(households.total),
       shared: small(households.shared),
-      members: count(households.members),
+      members: small(households.members),
       peopleWithoutApp: small(households.people_without_app),
       pets: small(households.pets),
       new30d: count(households.new_30d),

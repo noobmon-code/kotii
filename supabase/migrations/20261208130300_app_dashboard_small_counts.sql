@@ -5,15 +5,23 @@
 -- vai null, e o app escreve "menos de 5" (APP_MIN_COUNT em src/domain/appDashboard.ts, que um teste compara com o
 -- v_min daqui). Zero continua zero.
 --
--- Continuam exatos os totais da base: contas (total, novas em 7 e em 30 dias), casas (total, pessoas nas casas, novas
--- em 30 dias), pessoas ativas em 1, 7 e 30 dias, as contas que voltariam a contar (criadas há mais de 7 dias, que é o
--- total menos as novas em 7 dias), as contas criadas por dia, os dias guardados (contas, ativas e casas de
--- app_daily_stats) e os limites da IA (são do app, não das casas).
+-- Continuam exatos os totais da base: contas (total, novas em 7 e em 30 dias), casas (total, novas em 30 dias),
+-- pessoas ativas em 1, 7 e 30 dias, as contas que voltariam a contar (criadas há mais de 7 dias, que é o total menos
+-- as novas em 7 dias), as contas criadas por dia, os dias guardados (contas, ativas e casas de app_daily_stats) e os
+-- limites da IA (são do app, não das casas).
 --
 -- Passam pela regra (o número entre parênteses é o grupo que precisa ter 5 ou mais para o número sair):
---   accounts.confirmed            contas com o e-mail confirmado (elas mesmas)
+--   accounts.confirmed            contas com o e-mail confirmado (elas mesmas; a tela não mostra, e o total menos
+--                                 elas, as que não confirmaram, também vai null quando é de 1 a 4: sem confirmar não
+--                                 se entra numa casa, então elas seriam um piso para as sem casa)
 --   accounts.in_household         contas em alguma casa: a base, mas a tela mostra "sem casa" = total menos estas,
 --                                 então vai null quando as sem casa são de 1 a 4 (a diferença daria o número)
+--   households.members            pessoas nas casas, uma vez por casa de cada uma: a tela não mostra, e ao lado dos
+--                                 totais ela daria de volta três números pequenos, então vai null quando algum deles é
+--                                 de 1 a 4: as sem casa (o total de contas menos ela, quando ninguém tem duas casas),
+--                                 as casas com 2 ou mais pessoas (no máximo ela menos o total de casas: uma pessoa a
+--                                 mais é uma casa só) e as casas a mais de quem tem mais de uma (ela menos as contas
+--                                 em alguma casa)
 --   retention.returned            contas que voltaram depois do primeiro dia (elas mesmas)
 --   households.shared             casas com 2 ou mais pessoas (elas mesmas)
 --   households.people_without_app fichas de pessoa sem o app (as casas que têm alguma: 6 crianças de 1 casa não saem)
@@ -37,8 +45,9 @@
 -- O que fica de fora da regra, de propósito: o complemento de um número que sai (o total menos ele) não é escondido.
 -- "9 de 10 contas voltaram" diz que 1 não voltou; esconder os dois lados apagaria quase todo o painel com a base de
 -- hoje, e o que esses complementos contam (quem não voltou, quem não aceitou os termos novos, as casas que não usaram
--- uma função) é da mesma natureza das pessoas ativas, que o dono decidiu deixar exatas. A exceção é "sem casa", que é
--- o número que a tela mostra.
+-- uma função) é da mesma natureza das pessoas ativas, que o dono decidiu deixar exatas. As exceções são "sem casa",
+-- que é o número que a tela mostra, e os números que a tela não mostra (as contas confirmadas e as pessoas nas
+-- casas): esconder estes não custa nada na tela, e eles dariam de volta as sem casa e as casas com 2 ou mais pessoas.
 --
 -- A ordem das linhas também não entrega o número: entre as escondidas, a ordem é a do nome.
 --
@@ -337,7 +346,13 @@ begin
       'today', to_char(v_today, 'YYYY-MM-DD'),
       'accounts', jsonb_build_object(
         'total', t.total, 'new_7d', t.new_7d, 'new_30d', t.new_30d,
-        'confirmed', public.app_shown_count(t.confirmed, t.confirmed, v_min),
+        -- As confirmadas (a tela não mostra): o total menos elas são as contas que não confirmaram o e-mail, que sem
+        -- confirmar não entram e ficam sem casa (um piso para as sem casa). Sai só quando nem elas nem as sem
+        -- confirmar são de 1 a 4, como as em casa.
+        'confirmed', case
+          when public.app_shown_count(t.total - t.confirmed, t.total - t.confirmed, v_min) is null then null
+          else public.app_shown_count(t.confirmed, t.confirmed, v_min)
+        end,
         -- A tela mostra as sem casa (o total menos estas): quando elas são de 1 a 4, esta também não sai.
         'in_household', case
           when public.app_shown_count(t.without_household, t.without_household, v_min) is null then null
@@ -349,7 +364,15 @@ begin
       'households', jsonb_build_object(
         'total', h.total,
         'shared', public.app_shown_count(h.shared, h.shared, v_min),
-        'members', h.members,
+        -- Pessoas nas casas (a tela não mostra): com o total de contas daria as sem casa, com o total de casas daria
+        -- um teto para as com 2 ou mais pessoas (1 a mais é uma casa só) e com as contas em alguma casa daria as
+        -- casas a mais de quem tem mais de uma. Sai só quando nenhum dos três é de 1 a 4.
+        'members', case
+          when public.app_shown_count(t.without_household, t.without_household, v_min) is null
+            or public.app_shown_count(h.shared, h.shared, v_min) is null
+            or public.app_shown_count(h.members - t.in_household, h.members - t.in_household, v_min) is null then null
+          else h.members
+        end,
         'people_without_app', public.app_shown_count(h.without_app, h.without_app_households, v_min),
         'pets', public.app_shown_count(h.pets, h.pet_households, v_min),
         'new_30d', h.new_30d

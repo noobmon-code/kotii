@@ -153,7 +153,7 @@ function withheldDashboard(): Record<string, unknown> {
     ...raw,
     accounts: { total: 5, new_7d: 1, new_30d: 3, confirmed: null, in_household: null },
     retention: { eligible: 4, returned: null },
-    households: { total: 4, shared: null, members: 5, people_without_app: null, pets: null, new_30d: 2 },
+    households: { total: 4, shared: null, members: null, people_without_app: null, pets: null, new_30d: 2 },
     daily: [
       { day: '2026-10-21', accounts: 4, active_users: 2, households: 3, ai: {}, backfilled: true },
       { day: '2026-10-22', accounts: 5, active_users: 3, households: 4, ai: { chat: null, nfce: 0 }, backfilled: false },

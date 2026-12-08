@@ -163,10 +163,12 @@ function withheldDashboard(): Raw {
   return {
     generated_at: '2026-10-23T14:05:00Z',
     today: TODAY,
-    accounts: { total: 12, new_7d: 2, new_30d: 4, confirmed: 10, in_household: null },
+    // As 10 confirmadas dariam as 2 sem confirmar: escondidas.
+    accounts: { total: 12, new_7d: 2, new_30d: 4, confirmed: null, in_household: null },
     active: { d1: 3, d7: 6, d30: 9 },
     retention: { eligible: 10, returned: null },
-    households: { total: 6, shared: null, members: 11, people_without_app: null, pets: 0, new_30d: 2 },
+    // As pessoas nas casas dariam de volta as sem casa e as casas com 2 ou mais pessoas: escondidas também.
+    households: { total: 6, shared: null, members: null, people_without_app: null, pets: 0, new_30d: 2 },
     signups: Array.from({ length: 30 }, (_, index) => ({ day: addDays(TODAY, index - 29), count: index === 29 ? 2 : 0 })),
     daily: [
       { day: '2026-10-20', accounts: 11, active_users: 4, households: 6, ai: {}, backfilled: true },
@@ -321,9 +323,9 @@ describe('parseAppDashboard', () => {
 
   it('lê null nos números que o servidor esconde (menos de 5 casas ou pessoas), e o zero continua zero', () => {
     const d = parseAppDashboard(withheldDashboard());
-    expect(d.accounts).toEqual({ total: 12, new7d: 2, new30d: 4, confirmed: 10, inHousehold: null });
+    expect(d.accounts).toEqual({ total: 12, new7d: 2, new30d: 4, confirmed: null, inHousehold: null });
     expect(d.retention).toEqual({ eligible: 10, returned: null });
-    expect(d.households).toEqual({ total: 6, shared: null, members: 11, peopleWithoutApp: null, pets: 0, new30d: 2 });
+    expect(d.households).toEqual({ total: 6, shared: null, members: null, peopleWithoutApp: null, pets: 0, new30d: 2 });
     expect(d.daily[2].ai).toEqual({ chat: null, photo: null, menu: 0, nfce: 0, finance: 0, product: null });
     // O dia reconstruído continua sem o uso.
     expect(d.daily[0].ai).toBeNull();
@@ -398,7 +400,7 @@ describe('parseAppDashboard', () => {
     ['pessoas ativas null', (raw) => withValue(raw, 'active.d7', null)],
     ['contas que voltariam null', (raw) => withValue(raw, 'retention.eligible', null)],
     ['total de casas null', (raw) => withValue(raw, 'households.total', null)],
-    ['pessoas nas casas null', (raw) => withValue(raw, 'households.members', null)],
+    ['casas novas null', (raw) => withValue(raw, 'households.new_30d', null)],
     ['conta nova do dia null', (raw) => withValue(raw, 'signups.0.count', null)],
     ['ativas do dia guardado null', (raw) => withValue(raw, 'daily.0.active_users', null)],
     ['limite da IA null', (raw) => withValue(raw, 'ai.limits.chat', null)],
