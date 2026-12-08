@@ -10765,6 +10765,300 @@ end $$;
 rollback;
 
 -- ---------------------------------------------------------------------------
+\echo '• "estou indo ao mercado": a limpeza diária tira as idas de mais de 7 dias e o registro de 24 horas, de todas as casas'
+-- Até a limpeza, a ida antiga só saía no próximo aviso da mesma casa, e o registro do limite no próximo aviso de
+-- qualquer casa: a casa que nunca mais avisava guardava para sempre quem foi às compras, quando e com qual lista.
+-- Nenhum cliente executa a limpeza (o pg_cron roda como dono). Cada papel por si.
+do $$
+declare
+  who text;
+  fn constant regprocedure := 'public.forget_old_market_trips()'::regprocedure;
+begin
+  foreach who in array array['public', 'anon', 'authenticated'] loop
+    assert not has_function_privilege(who, fn, 'execute'), format('%s cannot execute the trips cleanup', who);
+  end loop;
+  assert not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = fn and a.grantee = 0),
+    'public has no grant on the trips cleanup';
+  assert (select prosecdef from pg_proc where oid = fn), 'the trips cleanup is security definer';
+  assert (select proconfig from pg_proc where oid = fn) @> array['search_path=""'], 'the trips cleanup has its search_path set';
+end $$;
+set role authenticated;
+do $$
+begin
+  perform public.forget_old_market_trips();
+  raise exception 'FAIL: a signed-in person ran the trips cleanup';
+exception when insufficient_privilege then null;
+end $$;
+set role anon;
+do $$
+begin
+  perform public.forget_old_market_trips();
+  raise exception 'FAIL: anon ran the trips cleanup';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+-- Os avisos de uma ida são achados como nas outras buscas: pelo índice das linhas do servidor, sem ler a agenda
+-- de todos os navegadores (o seqscan desligado só tira o empate de uma tabela pequena).
+do $$
+declare
+  line text;
+  plan text := '';
+begin
+  perform set_config('enable_seqscan', 'off', true);
+  for line in execute $sql$
+    explain select p.id from public.push_schedule p
+      where p.data ? 'server' and p.data ->> 'reminder' = any ('{ida:00000000-0000-0000-0000-000000000000}'::text[])
+      order by p.id
+      for update skip locked
+  $sql$ loop
+    plan := plan || line || ' / ';
+  end loop;
+  assert plan like '%Index Scan using push_schedule_server_reminder_idx%' or plan like '%Bitmap Index Scan on push_schedule_server_reminder_idx%',
+    'the cleanup reaches the notices of the old trips through the partial index: ' || plan;
+end $$;
+do $$
+begin
+  assert not exists (select 1 from public.market_trips where created_at < now() - interval '7 days'),
+    'before: the blocks above left no trip of more than 7 days';
+end $$;
+
+-- Casa F: Fábia avisa, Gil recebe em dois navegadores. Casa H: Hugo avisa uma vez, Iara recebe, e ninguém ali
+-- avisa de novo.
+\set user_fa '00000000-0000-0000-0000-0000000009b1'
+\set user_fg '00000000-0000-0000-0000-0000000009b2'
+\set user_fh '00000000-0000-0000-0000-0000000009b3'
+\set user_fi '00000000-0000-0000-0000-0000000009b4'
+insert into auth.users (id) values (:'user_fa'), (:'user_fg'), (:'user_fh'), (:'user_fi');
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_fa', false) \gset
+select (public.create_household('Casa F', 'Fábia')).id as hh_f \gset
+select invite_code as invite_f from public.households where id = :'hh_f' \gset
+select set_config('test.hh_f', :'hh_f', false) \gset
+insert into public.shopping_lists (name, kind) values ('Mercado', 'mercado') returning id as list_f1 \gset
+insert into public.shopping_lists (name, kind) values ('Feira', 'mercado') returning id as list_f2 \gset
+insert into public.shopping_lists (name, kind) values ('Padaria', 'mercado') returning id as list_f3 \gset
+insert into public.shopping_lists (name, kind) values ('Farmácia', 'farmacia') returning id as list_f4 \gset
+select set_config('test.list_f1', :'list_f1', false) \gset
+select set_config('test.list_f2', :'list_f2', false) \gset
+select set_config('test.list_f3', :'list_f3', false) \gset
+select set_config('test.list_f4', :'list_f4', false) \gset
+select set_config('request.jwt.claim.sub', :'user_fg', false) \gset
+select public.join_household(:'invite_f', 'Gil') \gset
+select public.register_push_subscription('https://fcm.googleapis.com/fcm/send/velha-g1', 'k', 'a', 'UTC') \gset
+select public.register_push_subscription('https://fcm.googleapis.com/fcm/send/velha-g2', 'k', 'a', 'UTC') \gset
+-- Um lembrete que o app de Gil agendou: a limpeza não mexe nele.
+insert into public.push_schedule (id, subscription_id, title, repeat, hour, minute)
+select gen_random_uuid(), s.id, 'Contas a pagar', 'daily', 8, 0 from public.push_subscriptions s where s.endpoint like '%/velha-g1';
+select set_config('request.jwt.claim.sub', :'user_fh', false) \gset
+select (public.create_household('Casa H', 'Hugo')).id as hh_h \gset
+select invite_code as invite_h from public.households where id = :'hh_h' \gset
+select set_config('test.hh_h', :'hh_h', false) \gset
+insert into public.shopping_lists (name, kind) values ('Mercado', 'mercado') returning id as list_h1 \gset
+select set_config('test.list_h1', :'list_h1', false) \gset
+select set_config('request.jwt.claim.sub', :'user_fi', false) \gset
+select public.join_household(:'invite_h', 'Iara') \gset
+select public.register_push_subscription('https://fcm.googleapis.com/fcm/send/velha-i1', 'k', 'a', 'UTC') \gset
+select set_config('request.jwt.claim.sub', :'user_fa', false) \gset
+do $$
+declare
+  r jsonb;
+  n int;
+begin
+  for n in 1..4 loop
+    r := public.announce_market_trip(current_setting('test.list_f' || n)::uuid);
+    assert (r ->> 'notified')::int = 1, 'Gil is told';
+    perform set_config('test.trip_f' || n, r ->> 'trip_id', false);
+  end loop;
+end $$;
+select set_config('request.jwt.claim.sub', :'user_fh', false) \gset
+do $$
+declare
+  r jsonb;
+begin
+  r := public.announce_market_trip(current_setting('test.list_h1')::uuid);
+  assert (r ->> 'notified')::int = 1, 'Iara is told';
+  perform set_config('test.trip_h1', r ->> 'trip_id', false);
+end $$;
+reset role;
+-- Oito dias depois: as idas das duas primeiras listas de Fábia e a de Hugo têm mais de 7 dias, e os avisos delas
+-- ficaram na fila (a entrega parou: é o caso raro, que a limpeza também cobre). O registro de Hugo e dois dos
+-- quatro de Fábia têm mais de 24 horas. A casa H não avisou de novo: a ida antiga continua lá.
+update public.market_trips set created_at = now() - interval '8 days'
+  where id in (current_setting('test.trip_f1')::uuid, current_setting('test.trip_f2')::uuid, current_setting('test.trip_h1')::uuid);
+update public.market_trip_log set created_at = now() - interval '8 days' where household_id = :'hh_h';
+update public.market_trip_log set created_at = now() - interval '25 hours'
+  where id in (select g.id from public.market_trip_log g where g.household_id = :'hh_f' order by g.id limit 2);
+select id as log_held from public.market_trip_log where household_id = :'hh_f' and created_at < now() - interval '24 hours' order by id limit 1 \gset
+select set_config('test.log_held', :'log_held', false) \gset
+select p.id as notice_claimed from public.push_schedule p join public.push_subscriptions s on s.id = p.subscription_id
+  where s.endpoint like '%/velha-g1' and p.data ->> 'reminder' = 'ida:' || current_setting('test.trip_f2') \gset
+do $$
+begin
+  assert exists (select 1 from public.market_trips where id = current_setting('test.trip_h1')::uuid),
+    'before: the old trip of a household that never announces again is still there';
+  assert (select count(*) from public.push_schedule where data ->> 'reminder' = 'ida:' || current_setting('test.trip_h1')) = 1,
+    'with its notice';
+end $$;
+
+-- A limpeza nunca espera uma linha que outra transação segura: com duas sessões de verdade, esta e uma segunda
+-- aberta com dblink (vem com o Postgres), que segura a ida da primeira lista (a lista é arquivada neste instante:
+-- o gatilho encerra a ida e tira os avisos dela), um aviso da segunda ida (a entrega o reservou) e uma linha velha
+-- do registro (outro aviso a está tirando). Com lock_timeout de 1 segundo, esperar qualquer uma seria um erro.
+select exists (select 1 from pg_available_extensions where name = 'dblink') as has_dblink \gset
+\if :has_dblink
+create schema trips_race;
+create extension dblink schema trips_race;
+select format(
+  'dbname=%s user=%s port=%s host=''%s''',
+  current_database(),
+  session_user,
+  current_setting('port'),
+  case when current_setting('listen_addresses') = '' then split_part(current_setting('unix_socket_directories'), ',', 1) else 'localhost' end
+) as trips_race_conn \gset
+select trips_race.dblink_connect('outra', :'trips_race_conn') as trips_race_connected \gset
+select trips_race.dblink_exec('outra', 'set statement_timeout = ''30s''') as trips_race_timeout \gset
+select trips_race.dblink_exec('outra', 'begin') as trips_race_begin \gset
+select trips_race.dblink_exec('outra', format('update public.shopping_lists set archived_at = now() where id = %L', :'list_f1')) as trips_race_archive \gset
+select trips_race.dblink_exec('outra', format('update public.push_schedule set claimed_at = now() where id = %L', :'notice_claimed')) as trips_race_claim \gset
+select trips_race.dblink_exec('outra', format('delete from public.market_trip_log where id = %L', :'log_held')) as trips_race_purge \gset
+set lock_timeout = '1s';
+do $$
+declare
+  f1 text := current_setting('test.trip_f1');
+  f2 text := current_setting('test.trip_f2');
+  h1 text := current_setting('test.trip_h1');
+begin
+  assert public.forget_old_market_trips() = 1, 'only the old trip nobody holds goes, and the cleanup does not wait for the others';
+  assert not exists (select 1 from public.market_trips where id = h1::uuid), 'the old trip of the household that never announced again is gone';
+  assert not exists (select 1 from public.push_schedule where data ->> 'reminder' = 'ida:' || h1), 'with its notice that had not gone out';
+  assert exists (select 1 from public.market_trips where id = f1::uuid), 'the trip another transaction holds stays for the next day';
+  assert exists (select 1 from public.market_trips where id = f2::uuid)
+    and (select count(*) from public.push_schedule where data ->> 'reminder' = 'ida:' || f2) = 2,
+    'a trip with a notice someone holds stays, with all its notices (also the one the cleanup could have taken)';
+  assert exists (select 1 from public.market_trip_log where id = current_setting('test.log_held')::uuid),
+    'the log row another transaction holds stays';
+  assert not exists (
+    select 1 from public.market_trip_log where created_at <= now() - interval '24 hours' and id <> current_setting('test.log_held')::uuid
+  ), 'every other log row of 24 hours or more is gone, of every household';
+end $$;
+reset lock_timeout;
+select trips_race.dblink_exec('outra', 'rollback') as trips_race_rollback \gset
+select trips_race.dblink_disconnect('outra') as trips_race_closed \gset
+drop extension dblink;
+drop schema trips_race;
+do $$
+declare
+  f1 text := current_setting('test.trip_f1');
+  f2 text := current_setting('test.trip_f2');
+begin
+  -- Na limpeza seguinte, nada é segurado: as duas saem.
+  assert public.forget_old_market_trips() = 2, 'the next run takes the two trips that were held';
+  assert not exists (select 1 from public.market_trips where id in (f1::uuid, f2::uuid)), 'both gone';
+  assert not exists (select 1 from public.push_schedule where data ->> 'reminder' in ('ida:' || f1, 'ida:' || f2)),
+    'with their notices that had not gone out';
+  assert not exists (select 1 from public.market_trip_log where created_at <= now() - interval '24 hours'), 'and the held log row is gone too';
+end $$;
+\else
+\echo '  (este Postgres não tem dblink: a limpeza com linhas seguradas por outra sessão não rodou; fica conferido que cada passo pula o que está travado)'
+do $$
+declare
+  src text := (select p.prosrc from pg_proc p where p.oid = 'public.forget_old_market_trips()'::regprocedure);
+begin
+  assert (select count(*) from regexp_matches(src, 'for update skip locked', 'g')) = 3,
+    'the trips, their notices and the log rows are picked with for update skip locked: the cleanup never waits';
+  assert public.forget_old_market_trips() = 3, 'the three old trips go';
+  assert not exists (select 1 from public.market_trips where created_at < now() - interval '7 days'), 'no trip of more than 7 days is left';
+  assert not exists (
+    select 1 from public.push_schedule
+    where data ->> 'reminder' in ('ida:' || current_setting('test.trip_f1'), 'ida:' || current_setting('test.trip_f2'), 'ida:' || current_setting('test.trip_h1'))
+  ), 'nor their notices that had not gone out';
+  assert not exists (select 1 from public.market_trip_log where created_at <= now() - interval '24 hours'), 'nor a log row of 24 hours or more';
+end $$;
+\endif
+do $$
+begin
+  assert public.forget_old_market_trips() = 0, 'run again, nothing else goes';
+  -- O que é recente fica: as idas das duas outras listas de Fábia com os avisos delas, as duas linhas novas do
+  -- registro (que seguem contando para o limite dela) e o lembrete do app de Gil.
+  assert (select count(*) from public.market_trips where household_id = current_setting('test.hh_f')::uuid) = 2, 'the recent trips stay';
+  assert (select count(*) from public.push_schedule where data ->> 'reminder' in
+    ('ida:' || current_setting('test.trip_f3'), 'ida:' || current_setting('test.trip_f4'))) = 4, 'with their notices (two browsers each)';
+  assert (select count(*) from public.market_trip_log where household_id = current_setting('test.hh_f')::uuid) = 2,
+    'the recent log rows stay';
+  assert not exists (select 1 from public.market_trip_log where household_id = current_setting('test.hh_h')::uuid),
+    'nothing of the household that never announced again is left in the log';
+  assert exists (select 1 from public.push_schedule where title = 'Contas a pagar' and not (data ? 'server')),
+    'the reminder the app scheduled is not touched';
+end $$;
+
+-- As bordas são as de announce_market_trip: a ida com 7 dias exatos fica (sai a de mais de 7 dias); a linha do
+-- registro com 24 horas exatas sai (com 24 horas a linha não conta mais para o limite). Num comando só, com o
+-- mesmo now().
+do $$
+declare
+  f3 uuid := current_setting('test.trip_f3')::uuid;
+  f4 uuid := current_setting('test.trip_f4')::uuid;
+  first_log uuid := (select g.id from public.market_trip_log g where g.household_id = current_setting('test.hh_f')::uuid order by g.id limit 1);
+begin
+  update public.market_trips set created_at = now() - interval '7 days' - interval '1 second' where id = f3;
+  update public.market_trips set created_at = now() - interval '7 days' where id = f4;
+  update public.market_trip_log set created_at = now() - interval '24 hours' where id = first_log;
+  update public.market_trip_log set created_at = now() - interval '24 hours' + interval '1 second'
+    where household_id = current_setting('test.hh_f')::uuid and id <> first_log;
+  assert public.forget_old_market_trips() = 1, 'one second past 7 days, the trip goes';
+  assert not exists (select 1 from public.market_trips where id = f3), 'the trip of more than 7 days is gone';
+  assert not exists (select 1 from public.push_schedule where data ->> 'reminder' = 'ida:' || f3::text), 'with its notices';
+  assert exists (select 1 from public.market_trips where id = f4)
+    and (select count(*) from public.push_schedule where data ->> 'reminder' = 'ida:' || f4::text) = 2,
+    'the trip of exactly 7 days stays, with its notices';
+  assert not exists (select 1 from public.market_trip_log where id = first_log), 'the log row of exactly 24 hours is gone';
+  assert (select count(*) from public.market_trip_log where household_id = current_setting('test.hh_f')::uuid) = 1,
+    'one second younger, the log row stays';
+end $$;
+delete from public.households where id in (:'hh_f', :'hh_h');
+delete from public.push_subscriptions where endpoint like '%/velha-%';
+
+-- O agendamento: com o pg_cron, a migração agenda a limpeza todo dia às 4h57 UTC, com um nome só (aplicada de
+-- novo, troca o agendamento em vez de duplicar). O banco dos testes não tem o pg_cron (a migração passou sem
+-- agendar nada); aqui, um cron de mentira, com a tabela dos agendamentos, o schedule e o unschedule, e a migração
+-- aplicada de novo por cima, num bloco desfeito no fim.
+begin;
+create schema cron;
+create table cron.job (
+  jobid bigserial primary key,
+  jobname text not null unique,
+  schedule text not null,
+  command text not null
+);
+create function cron.schedule(text, text, text) returns bigint language sql
+  as $$ insert into cron.job (jobname, schedule, command) values ($1, $2, $3) returning jobid $$;
+create function cron.unschedule(text) returns boolean language sql
+  as $$ with gone as (delete from cron.job j where j.jobname = $1 returning 1) select count(*) = 1 from gone $$;
+-- Um agendamento antigo com o mesmo nome (uma aplicação anterior) é trocado; o nome é único, e duplicar seria um erro.
+insert into cron.job (jobname, schedule, command) values ('market-trips-cleanup', '0 0 * * *', 'select 1');
+drop function public.forget_old_market_trips();
+\ir ../../supabase/migrations/20261208130200_market_trips_forgotten.sql
+do $$
+begin
+  assert (select count(*) from cron.job where jobname = 'market-trips-cleanup') = 1, 'one job';
+  assert (select schedule = '57 4 * * *' and command = 'select public.forget_old_market_trips()' from cron.job where jobname = 'market-trips-cleanup'),
+    'every day at 4:57 UTC, calling the cleanup';
+end $$;
+drop function public.forget_old_market_trips();
+\ir ../../supabase/migrations/20261208130200_market_trips_forgotten.sql
+do $$
+declare
+  who text;
+begin
+  assert (select count(*) from cron.job where jobname = 'market-trips-cleanup') = 1, 'applied again: still one job';
+  foreach who in array array['public', 'anon', 'authenticated'] loop
+    assert not has_function_privilege(who, 'public.forget_old_market_trips()', 'execute'),
+      format('written by the migration: %s cannot execute the trips cleanup', who);
+  end loop;
+end $$;
+rollback;
+
+-- ---------------------------------------------------------------------------
 \echo '• "Acabou" na despensa: add_to_list só põe o item numa lista aberta da casa, uma vez'
 -- Casa D (Dora) e Casa E (Edu), cada uma com as suas listas.
 \set user_dl '00000000-0000-0000-0000-0000000000d1'
