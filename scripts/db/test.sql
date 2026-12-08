@@ -3308,6 +3308,197 @@ begin
 end $$;
 reset role;
 
+-- ---------------------------------------------------------------------------
+\echo '• fotos das notas: a confirmada não guarda foto, e a varredura acha o arquivo que nenhuma nota aponta'
+-- 20261208130000_receipt_photos_forgotten.sql. Numa transação desfeita no fim: a casa, as notas, os arquivos, os
+-- segredos do Vault e a migração aplicada de novo não ficam para os blocos seguintes. O resto deste arquivo
+-- confirma notas (com a leitura do servidor, que compartilha preço) com este gatilho no lugar: confirm_receipt e
+-- receipts_share_prices seguem valendo com ele.
+\set user_fotos '00000000-0000-0000-0000-0000000009f1'
+begin;
+insert into auth.users (id) values (:'user_fotos');
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_fotos', false) \gset
+select (public.create_household('Casa das Fotos', 'Fátima')).id as hh_fotos \gset
+select set_config('test.hh_fotos', :'hh_fotos', false) \gset
+
+-- O gatilho, pelo app (com a RLS): o rascunho guarda as fotos; a nota confirmada, nenhuma.
+do $$
+declare
+  hid text := public.current_household_id()::text;
+  draft uuid;
+  born uuid;
+begin
+  insert into public.receipts (image_path, extra_image_paths, total)
+    values (hid || '/1.jpg', array[hid || '/2.jpg', hid || '/3.jpg'], 10) returning id into draft;
+  update public.receipts set total = 12 where id = draft;
+  assert (select image_path = hid || '/1.jpg' and extra_image_paths = array[hid || '/2.jpg', hid || '/3.jpg']
+            from public.receipts where id = draft),
+    'a draft keeps its photos, in order, through other changes';
+  perform public.confirm_receipt(draft, '[]');
+  assert (select status = 'confirmed' and image_path is null and extra_image_paths = '{}' and total = 12
+            from public.receipts where id = draft),
+    'confirming the receipt forgets its photos and keeps the rest';
+  -- Nenhuma gravação devolve foto à nota confirmada, nem cria uma já confirmada com foto.
+  update public.receipts set image_path = hid || '/1.jpg', extra_image_paths = array[hid || '/2.jpg'] where id = draft;
+  assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = draft),
+    'no photo goes back to a confirmed receipt';
+  insert into public.receipts (image_path, extra_image_paths, status)
+    values (hid || '/4.jpg', array[hid || '/5.jpg'], 'confirmed') returning id into born;
+  assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = born),
+    'nor is a receipt born confirmed with a photo';
+  update public.receipts set total = 7 where id = born;
+  assert (select total from public.receipts where id = born) = 7, 'other changes of a confirmed receipt still save';
+  -- Só a foto extra, sem a primeira (nenhum app grava assim, mas a regra é da linha): também sai.
+  insert into public.receipts (extra_image_paths, status) values (array[hid || '/6.jpg'], 'confirmed') returning id into born;
+  assert (select extra_image_paths = '{}' from public.receipts where id = born), 'an extra photo alone also goes';
+  begin
+    perform public.receipt_photos_to_forget(1);
+    raise exception 'FAIL: the app listed the photos to forget';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+
+do $$
+declare
+  r text;
+begin
+  assert not has_function_privilege('anon', 'public.receipt_photos_to_forget(integer)', 'execute'), 'anon cannot list photos to forget';
+  assert not has_function_privilege('authenticated', 'public.receipt_photos_to_forget(integer)', 'execute'),
+    'the app cannot list photos to forget';
+  assert has_function_privilege('service_role', 'public.receipt_photos_to_forget(integer)', 'execute'),
+    'leave-household (service role) lists them';
+  assert (select prosecdef and proconfig = array['search_path=""'] from pg_proc
+           where oid = 'public.receipt_photos_to_forget(integer)'::regprocedure),
+    'receipt_photos_to_forget is security definer with an empty search_path';
+  assert (select not prosecdef and proconfig = array['search_path=""'] from pg_proc
+           where oid = 'public.receipts_forget_photos()'::regprocedure),
+    'the trigger function runs as the writer, with an empty search_path';
+  foreach r in array array['anon', 'authenticated'] loop
+    assert not has_function_privilege(r, 'public.receipts_forget_photos()', 'execute'), r || ' cannot call the trigger function';
+    assert not has_function_privilege(r, 'public.request_household_file_cleanup()', 'execute'), r || ' cannot trigger the cleanup job';
+  end loop;
+end $$;
+
+-- A varredura: as fotos com mais de uma hora que nenhuma nota aponta, das mais antigas para as mais novas.
+do $$
+declare
+  hid text := current_setting('test.hh_fotos');
+  draft uuid;
+  confirmed uuid;
+  calls bigint;
+begin
+  insert into public.receipts (household_id, image_path, extra_image_paths)
+    values (hid::uuid, hid || '/rascunho-1.jpg', array[hid || '/rascunho-2.jpg']) returning id into draft;
+  insert into public.receipts (household_id, image_path) values (hid::uuid, hid || '/confirmada.jpg') returning id into confirmed;
+  update public.receipts set status = 'confirmed' where id = confirmed;
+  insert into storage.objects (bucket_id, name, created_at) values
+    ('receipts', hid || '/rascunho-1.jpg', now() - interval '3 hours'),
+    ('receipts', hid || '/rascunho-2.jpg', now() - interval '3 hours'),
+    ('receipts', hid || '/velha.jpg', now() - interval '3 hours'),
+    ('receipts', hid || '/confirmada.jpg', now() - interval '150 minutes'),
+    ('receipts', hid || '/lida-com-cpf.jpg', now() - interval '61 minutes'),
+    ('receipts', hid || '/na-hora.jpg', now() - interval '1 hour'),
+    ('receipts', hid || '/agora.jpg', now()),
+    ('health', hid || '/exame.jpg', now() - interval '3 hours'),
+    ('documents', hid || '/velha.jpg', now() - interval '3 hours');
+  assert array(select public.receipt_photos_to_forget()) =
+    array[hid || '/velha.jpg', hid || '/confirmada.jpg', hid || '/lida-com-cpf.jpg'],
+    'the old photos no receipt points to, oldest first: ' || array_to_string(array(select public.receipt_photos_to_forget()), ', ');
+  assert array(select public.receipt_photos_to_forget(1)) = array[hid || '/velha.jpg'], 'at most p_limit';
+  assert array(select public.receipt_photos_to_forget(1000)) = array(select public.receipt_photos_to_forget()), 'up to 1000';
+  begin
+    perform public.receipt_photos_to_forget(0);
+    raise exception 'FAIL: listed zero photos';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.receipt_photos_to_forget(1001);
+    raise exception 'FAIL: listed more than 1000 photos';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.receipt_photos_to_forget(null);
+    raise exception 'FAIL: listed photos without a limit';
+  exception when invalid_parameter_value then null;
+  end;
+  -- O rascunho que some (descartado em outro aparelho, sem apagar as fotos) deixa as dele para a varredura.
+  delete from public.receipts where id = draft;
+  assert array(select public.receipt_photos_to_forget()) @> array[hid || '/rascunho-1.jpg', hid || '/rascunho-2.jpg'],
+    'a discarded draft leaves its photos to the sweep';
+
+  -- O agendamento: com foto esquecida, chama a leave-household mesmo sem casa na fila.
+  assert not exists (select 1 from public.household_file_cleanup), 'no household queued';
+  calls := (select count(*) from net.requests);
+  perform public.request_household_file_cleanup();
+  assert (select count(*) from net.requests) = calls + 1, 'a forgotten photo calls the cleanup';
+  assert (select url from net.requests order by id desc limit 1) = 'https://projeto.supabase.co/functions/v1/leave-household',
+    'calls leave-household';
+  assert (select body from net.requests order by id desc limit 1) = '{"drain": true}'::jsonb, 'in drain mode';
+  assert (select headers ->> 'x-cleanup-secret' from net.requests order by id desc limit 1) = 'segredo-limpeza',
+    'with the cleanup secret';
+  delete from vault.decrypted_secrets;
+  begin
+    perform public.request_household_file_cleanup();
+    raise exception 'FAIL: cleanup job ran without the Vault secrets';
+  exception when raise_exception then
+    assert sqlerrm like 'Faltam os segredos project_url e cleanup_cron_secret%(ver README, "Limpeza das fotos")',
+      'the job names the missing secrets and the README section: ' || sqlerrm;
+  end;
+  -- Sem casa na fila e sem foto esquecida (a de agora, a de uma hora exata e a de outro bucket não contam), nada é
+  -- chamado, nem com os segredos faltando: como antes.
+  delete from storage.objects where bucket_id = 'receipts' and name like hid || '/%' and created_at < now() - interval '1 hour';
+  calls := (select count(*) from net.requests);
+  assert public.request_household_file_cleanup() is null, 'nothing to clean: nothing to call';
+  assert (select count(*) from net.requests) = calls, 'and no request';
+end $$;
+
+-- A migração aplicada de novo sobre notas confirmadas de antes dela, com foto: elas perdem as referências, e o
+-- rascunho fica com as dele.
+drop trigger receipts_forget_photos on public.receipts;
+drop function public.receipts_forget_photos();
+drop function public.receipt_photos_to_forget(integer);
+do $$
+declare
+  hid text := current_setting('test.hh_fotos');
+begin
+  insert into public.receipts (household_id, image_path, extra_image_paths, status) values
+    (hid::uuid, hid || '/antiga-1.jpg', array[hid || '/antiga-2.jpg'], 'confirmed'),
+    (hid::uuid, null, array[hid || '/so-extra.jpg'], 'confirmed'),
+    (hid::uuid, hid || '/em-revisao.jpg', array[hid || '/em-revisao-2.jpg'], 'draft');
+  assert (select count(*) from public.receipts where household_id = hid::uuid and status = 'confirmed'
+           and (image_path is not null or cardinality(extra_image_paths) > 0)) = 2,
+    'before the migration, confirmed receipts kept their photos';
+  perform set_config('test.fotos_shared_before', (select count(*) from public.shared_prices)::text, true);
+end $$;
+\ir ../../supabase/migrations/20261208130000_receipt_photos_forgotten.sql
+do $$
+declare
+  hid text := current_setting('test.hh_fotos');
+begin
+  assert not exists (select 1 from public.receipts where status = 'confirmed'
+                      and (image_path is not null or cardinality(extra_image_paths) > 0)),
+    'the migration forgets the photos of every confirmed receipt';
+  assert (select image_path = hid || '/em-revisao.jpg' and extra_image_paths = array[hid || '/em-revisao-2.jpg']
+            from public.receipts where household_id = hid::uuid and status = 'draft' and image_path is not null),
+    'and leaves the drafts under review with theirs';
+  assert (select count(*) from public.shared_prices) = current_setting('test.fotos_shared_before')::bigint,
+    'forgetting the photos shares nothing (the status did not change)';
+  assert has_function_privilege('service_role', 'public.receipt_photos_to_forget(integer)', 'execute')
+    and not has_function_privilege('authenticated', 'public.receipt_photos_to_forget(integer)', 'execute')
+    and not has_function_privilege('anon', 'public.receipt_photos_to_forget(integer)', 'execute'),
+    'privileges written by the migration';
+end $$;
+rollback;
+
+do $$
+begin
+  assert not exists (select 1 from auth.users where id = '00000000-0000-0000-0000-0000000009f1'), 'the rollback left no test account';
+  assert to_regprocedure('public.receipt_photos_to_forget(integer)') is not null, 'and the function is still there';
+  assert exists (select 1 from vault.decrypted_secrets where name = 'cleanup_cron_secret'), 'and the Vault secrets are back';
+end $$;
+
 set client_min_messages = warning;
 drop schema net cascade;
 reset client_min_messages;

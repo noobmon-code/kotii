@@ -2,6 +2,9 @@
 // já apagou a casa, a partir da fila household_file_cleanup (quem falhar
 // fica para a próxima vez). Usado por leave-household (sair da casa e o
 // agendamento) e por delete-account (as casas em que a pessoa era a última).
+// E, só no agendamento (leave-household, modo drain), as fotos das notas que
+// nenhuma nota aponta mais (forgetReceiptPhotos): a nota confirmada não guarda
+// foto, e a lida com o CPF de alguém nem nasce com ela.
 // Sem rede: testado em householdFiles.test.ts com um Storage e uma fila falsos.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -91,4 +94,70 @@ export function adminCleanupQueue(admin: SupabaseClient): CleanupQueue {
 /** Limpa as fotos das casas da fila com a chave secreta. */
 export function drainHouseholdFiles(admin: SupabaseClient, limit?: number): Promise<{ done: string[]; failed: string[] }> {
   return drainCleanupQueue(adminCleanupQueue(admin), (name) => admin.storage.from(name), limit);
+}
+
+// As fotos das notas já lidas -----------------------------------------------------------------------------
+
+/** Quantos caminhos a varredura pede ao banco de uma vez (receipt_photos_to_forget aceita de 1 a 1000). */
+export const FORGOTTEN_PHOTOS_LIMIT = 1000;
+
+/** Quantos caminhos vão em cada pedido de remoção ao Storage. */
+export const PHOTO_REMOVE_BATCH = 100;
+
+/** As fotos do bucket "receipts" que nenhuma nota aponta, vistas pela função. */
+export interface ForgottenPhotos {
+  /** Até `limit` caminhos, dos mais antigos (receipt_photos_to_forget); null com o banco ainda sem a função. */
+  list(limit: number): Promise<string[] | null>;
+  remove(paths: string[]): Promise<{ data: unknown[] | null; error: unknown }>;
+}
+
+/**
+ * Apaga do bucket "receipts" as fotos que nenhuma nota aponta, com mais de uma hora: as da nota já confirmada (o
+ * banco tira dela as referências, receipts_forget_photos), as da nota lida com o CPF de alguém cuja remoção falhou
+ * na leitura, as enviadas sem que nenhuma nota nascesse (a falha de rede no meio da leitura). Um pedido ao banco,
+ * de até `limit`, e as remoções em lotes de `batch`: o lote que falha só conta, e o resto segue; o que sobrar, a
+ * próxima hora pega. Devolve só as contas, que é o que vai para o log (nada de caminho).
+ */
+export async function forgetReceiptPhotos(
+  photos: ForgottenPhotos,
+  limit = FORGOTTEN_PHOTOS_LIMIT,
+  batch = PHOTO_REMOVE_BATCH,
+): Promise<{ removed: number; failed: number }> {
+  const paths = await photos.list(limit);
+  if (paths === null) {
+    console.warn('receipt_photos_to_forget is not in the database yet');
+    return { removed: 0, failed: 0 };
+  }
+  let removed = 0;
+  let failed = 0;
+  for (let start = 0; start < paths.length; start += batch) {
+    const part = paths.slice(start, start + batch);
+    const result = await photos.remove(part).catch((error: unknown) => ({ data: null, error }));
+    if (result.error) failed += part.length;
+    // O que o Storage não devolve já tinha saído (outra remoção chegou antes): não é falha.
+    else removed += result.data?.length ?? 0;
+  }
+  if (failed) console.warn(`receipt photo sweep: ${failed} of ${paths.length} photos not removed`);
+  return { removed, failed };
+}
+
+/** As fotos esquecidas no banco e no Storage, pela chave secreta (o app não chama receipt_photos_to_forget). */
+export function adminForgottenPhotos(admin: SupabaseClient): ForgottenPhotos {
+  return {
+    list: async (limit) => {
+      const { data, error } = await admin.rpc('receipt_photos_to_forget', { p_limit: limit });
+      if (error) {
+        // A função publicada antes da migração: nada a varrer ainda.
+        if (error.code === 'PGRST202' || error.code === '42883') return null;
+        throw error;
+      }
+      return ((data ?? []) as unknown[]).filter((path): path is string => typeof path === 'string');
+    },
+    remove: (paths) => admin.storage.from('receipts').remove(paths),
+  };
+}
+
+/** Varre as fotos das notas já lidas com a chave secreta. */
+export function forgetReadReceiptPhotos(admin: SupabaseClient, limit?: number): Promise<{ removed: number; failed: number }> {
+  return forgetReceiptPhotos(adminForgottenPhotos(admin), limit);
 }
