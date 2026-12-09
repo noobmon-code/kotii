@@ -1478,7 +1478,13 @@ reset role;
 do $$
 begin
   assert (select file_size_limit from storage.buckets where id = 'documents') = 5 * 1024 * 1024, 'buckets have a size limit';
-  assert (select allowed_mime_types from storage.buckets where id = 'health') = array['image/jpeg', 'image/png', 'image/webp'], 'buckets only take photos';
+  assert (select allowed_mime_types from storage.buckets where id = 'documents') = array['image/jpeg', 'image/png', 'image/webp'], 'buckets only take photos';
+  assert (select allowed_mime_types from storage.buckets where id = 'receipts') = array['image/jpeg', 'image/png', 'image/webp'], 'receipts only take photos';
+  -- O exame aceita o laudo em PDF (20261209120000_health_pdf.sql), com até 10 MB.
+  assert (select allowed_mime_types from storage.buckets where id = 'health')
+    = array['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], 'health files take photos and PDF';
+  assert (select file_size_limit from storage.buckets where id = 'health') = 10 * 1024 * 1024, 'health files take up to 10 MB';
+  assert (select file_size_limit from storage.buckets where id = 'receipts') = 5 * 1024 * 1024, 'receipts keep 5 MB';
 end $$;
 set role authenticated;
 

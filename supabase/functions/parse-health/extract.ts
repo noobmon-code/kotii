@@ -80,7 +80,7 @@ export type ExtractedWorkout = z.infer<typeof WorkoutSchema>;
 export type ExtractedDiet = z.infer<typeof DietSchema>;
 export type ExtractedExam = z.infer<typeof ExamSchema>;
 
-const COMMON = `- Várias fotos podem ser páginas do mesmo documento: junte tudo em um resultado só, na ordem.
+const COMMON = `- Várias fotos (ou as páginas de um PDF) podem ser páginas do mesmo documento: junte tudo em um resultado só, na ordem.
 - Transcreva com fidelidade. Campo ilegível ou ausente: null. Não invente nem complete informação.
 - Datas em AAAA-MM-DD.`;
 
@@ -117,7 +117,7 @@ ${COMMON}
   },
   exam: {
     subject: 'o exame',
-    notThis: 'A imagem não parece ser um pedido ou resultado de exame.',
+    notThis: 'O arquivo não parece ser um pedido ou resultado de exame.',
     system:
       'Você transcreve pedidos médicos de exame e laudos de laboratório/imagem. Transcreva exatamente o que está impresso; não interprete, não comente e não dê diagnóstico.',
     prompt: `Transcreva este documento de exame.

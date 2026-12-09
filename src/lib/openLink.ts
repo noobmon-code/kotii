@@ -1,7 +1,9 @@
 // Abre um link fora do app: a conversa no WhatsApp (https://wa.me/…), o
-// discador do telefone (tel:…) ou um e-mail pronto (mailto:…).
+// discador do telefone (tel:…), um e-mail pronto (mailto:…) ou um arquivo
+// guardado (o PDF de um exame).
 
 import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
 /**
@@ -27,5 +29,21 @@ export async function openExternal(url: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Abre um arquivo guardado (o PDF de um exame, pela URL assinada): no
+ * navegador, em outra aba, que mostra o PDF; no aparelho, no navegador dentro
+ * do app (no iPhone ele mostra o PDF; no Android, o Chrome costuma baixar e
+ * oferecer o leitor de PDF). Devolve false se não deu.
+ */
+export async function openDocument(url: string): Promise<boolean> {
+  if (Platform.OS === 'web') return openExternal(url);
+  try {
+    await WebBrowser.openBrowserAsync(url);
+    return true;
+  } catch {
+    return openExternal(url);
   }
 }

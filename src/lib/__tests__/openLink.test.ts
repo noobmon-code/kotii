@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
-import { openExternal } from '../openLink';
+import { openDocument, openExternal } from '../openLink';
 
 jest.mock('expo-linking', () => ({ openURL: jest.fn() }));
+jest.mock('expo-web-browser', () => ({ openBrowserAsync: jest.fn() }));
 
 const openURL = jest.mocked(Linking.openURL);
 const webWindow = globalThis as unknown as { window: { open?: (...args: unknown[]) => unknown } };
@@ -12,6 +14,7 @@ const webWindow = globalThis as unknown as { window: { open?: (...args: unknown[
 afterEach(() => {
   jest.restoreAllMocks();
   openURL.mockReset();
+  jest.mocked(WebBrowser.openBrowserAsync).mockReset();
   delete webWindow.window.open;
 });
 
@@ -48,5 +51,29 @@ describe('abrir o WhatsApp ou o discador', () => {
     expect(await openExternal(url)).toBe(true);
     expect(open.mock.calls).toEqual([[url, '_blank', 'noopener,noreferrer']]);
     expect(openURL).not.toHaveBeenCalled();
+  });
+});
+
+describe('abrir o PDF de um exame', () => {
+  const url = 'https://projeto.supabase.co/storage/v1/object/sign/health/h1/123-abc.pdf?token=t';
+
+  it('no navegador, em outra aba, que mostra o PDF', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    const open = jest.fn();
+    webWindow.window.open = open;
+    expect(await openDocument(url)).toBe(true);
+    expect(open.mock.calls).toEqual([[url, '_blank', 'noopener,noreferrer']]);
+    expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled();
+  });
+
+  it('no aparelho, no navegador dentro do app; se ele falhar, pelo sistema', async () => {
+    jest.mocked(WebBrowser.openBrowserAsync).mockResolvedValueOnce({ type: 'dismiss' } as never);
+    expect(await openDocument(url)).toBe(true);
+    expect(jest.mocked(WebBrowser.openBrowserAsync).mock.calls).toEqual([[url]]);
+    expect(openURL).not.toHaveBeenCalled();
+    jest.mocked(WebBrowser.openBrowserAsync).mockRejectedValueOnce(new Error('no browser'));
+    openURL.mockResolvedValue(true);
+    expect(await openDocument(url)).toBe(true);
+    expect(openURL.mock.calls).toEqual([[url]]);
   });
 });

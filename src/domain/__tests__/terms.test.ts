@@ -280,7 +280,7 @@ describe('termos de uso', () => {
   it('guardar menos (08/12/2026) é mudança de texto: a versão muda, e o aviso não volta', () => {
     // As fotos das notas saem logo depois da leitura, o CPF sai do nome do mercado, as idas ao mercado expiram e o painel e a
     // moderação não mostram números de menos de 5 casas: o app passa a guardar e a mostrar menos, nada novo.
-    expect(TERMS_VERSION).toBe('2026-12-08');
+    expect(TERMS_VERSION >= '2026-12-08').toBe(true);
     expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
     expect(termsNotice(['2026-11-24'])).toBeNull();
     const stored = section('O que o app guarda e para quê');
@@ -297,6 +297,22 @@ describe('termos de uso', () => {
     expect(reminders).toContain('Não há histórico de idas: uma vez por dia, o servidor apaga sozinho a ida que já passou de 7 dias');
     expect(reminders).toContain('A ida fica no máximo uns 8 dias, e o registro, uns 2.');
     expect(section('Apagar dados e sair')).not.toContain('idas ao mercado');
+  });
+
+  it('o PDF do exame (09/12/2026): guardado como as fotos e lido pela IA como elas; a versão muda, e o aviso não volta', () => {
+    // O exame já mandava o laudo (em foto) à IA e o guardava: o PDF é o mesmo documento em outro formato. O texto diz que,
+    // com um modelo que não lê PDF, a OpenRouter tira o texto dele antes, com o leitor dela.
+    expect(TERMS_VERSION).toBe('2026-12-09');
+    expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
+    expect(termsNotice(['2026-11-24'])).toBeNull();
+    expect(section('O que o app guarda e para quê')).toContain(
+      'As fotos, e o PDF que a casa anexa a um exame, ficam num armazenamento privado da casa.',
+    );
+    const ai = section('Inteligência artificial');
+    expect(ai).toContain('de um exame (ou o PDF do exame)');
+    expect(ai).toContain('Nesses casos a foto (ou o PDF), ou a sua mensagem, é enviada a um provedor de IA');
+    expect(ai).toContain('quando esse modelo não lê PDF, a OpenRouter tira antes o texto do PDF com o leitor de PDF dela.');
+    expect(ai).toContain('(a foto ou o PDF de um exame, e a foto de uma ficha de treino ou de um plano de dieta, ficam guardados;');
   });
 
   it('manda a pessoa para Configurações (a aba "Ajustes"), não mais para a aba Família, que deixou de existir', () => {

@@ -1,32 +1,59 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { signedImageUrl } from '@/data/images';
+import {
+  ADD_FILES_LABEL,
+  ADD_FILES_SHORT,
+  isPdfPath,
+  OPEN_PDF,
+  PDF_MENU_TITLE,
+  PDF_OPEN_FAILED,
+  PDF_OPEN_FAILED_TITLE,
+  PDF_TILE_HINT,
+  PDF_TILE_HINT_REMOVABLE,
+  PDF_TILE_LABEL,
+  PDF_TILE_TEXT,
+  photoPosition,
+  REMOVE_PDF,
+} from '@/domain/pdfFiles';
+import { openDocument } from '@/lib/openLink';
+import { ActionSheet } from '@/ui/ActionSheet';
+import { notify } from '@/ui/dialogs';
 import { Icon, IconButton, Row, Text } from '@/ui/primitives';
 import { SheetModal } from '@/ui/SheetModal';
 import { radius, space, useColors } from '@/ui/theme';
 
 const THUMB = 84;
+// A URL assinada vale 10 minutos.
+const URL_STALE_MS = 8 * 60_000;
+
+function photoUrlKey(bucket: string, path: string | null) {
+  return ['photoUrl', bucket, path] as const;
+}
 
 function usePhotoUrl(bucket: string, path: string | null) {
   return useQuery({
-    queryKey: ['photoUrl', bucket, path],
+    queryKey: photoUrlKey(bucket, path),
     enabled: Boolean(path),
-    // A URL assinada vale 10 minutos.
-    staleTime: 8 * 60_000,
+    staleTime: URL_STALE_MS,
     queryFn: async () => signedImageUrl(bucket, path!),
   });
 }
 
-/** Miniaturas das fotos de um documento; toque abre em tela cheia (no computador, numa caixa grande no meio da janela). */
+/**
+ * Miniaturas das fotos de um documento; toque abre em tela cheia (no computador, numa caixa grande no meio da janela).
+ * Um PDF (só o exame aceita: `pdf`) aparece como uma casinha sem prévia e abre fora do app, no leitor de PDF.
+ */
 export function PhotoStrip({
   bucket,
   paths,
   onAdd,
   onRemove,
   busy,
+  pdf = false,
 }: {
   /** Bucket privado onde as fotos estão ("health", "documents"). */
   bucket: string;
@@ -34,41 +61,90 @@ export function PhotoStrip({
   onAdd?: () => void;
   onRemove?: (path: string) => void;
   busy?: boolean;
+  /** A faixa aceita PDF (o exame): a casinha de adicionar diz "fotos ou PDF". */
+  pdf?: boolean;
 }) {
   const c = useColors();
-  const [open, setOpen] = useState<number | null>(null);
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState<string | null>(null);
+  const [pdfMenu, setPdfMenu] = useState<string | null>(null);
+  const position = open ? photoPosition(paths, open) : null;
+
+  async function openPdf(path: string) {
+    // A URL já veio com a miniatura: aberta no mesmo toque, o navegador não a trata como janela não pedida.
+    const ready = queryClient.getQueryData<string | null>(photoUrlKey(bucket, path));
+    const url =
+      ready ??
+      (await queryClient
+        .fetchQuery({ queryKey: photoUrlKey(bucket, path), queryFn: () => signedImageUrl(bucket, path), staleTime: URL_STALE_MS })
+        .catch(() => null));
+    if (!url || !(await openDocument(url))) notify(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
+  }
+
   return (
     <>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
-        {paths.map((path, index) => (
-          <Thumb key={path} bucket={bucket} path={path} onPress={() => setOpen(index)} />
-        ))}
+        {paths.map((path) =>
+          isPdfPath(path) ? (
+            <PdfThumb
+              key={path}
+              bucket={bucket}
+              path={path}
+              removable={Boolean(onRemove)}
+              onPress={() => {
+                if (onRemove) setPdfMenu(path);
+                else openPdf(path);
+              }}
+            />
+          ) : (
+            <Thumb key={path} bucket={bucket} path={path} onPress={() => setOpen(path)} />
+          ),
+        )}
         {onAdd ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Adicionar fotos"
+            accessibilityLabel={pdf ? ADD_FILES_LABEL : 'Adicionar fotos'}
             onPress={onAdd}
             disabled={busy}
             style={[styles.thumb, styles.add, { borderColor: c.border, backgroundColor: c.glassStrong }]}>
-            {busy ? <ActivityIndicator color={c.primary} /> : <Icon name="camera-plus-outline" color="primary" />}
-            <Text variant="small">{busy ? 'Enviando' : 'Fotos'}</Text>
+            {busy ? (
+              <ActivityIndicator color={c.primary} />
+            ) : (
+              <Icon name={pdf ? 'paperclip' : 'camera-plus-outline'} color="primary" />
+            )}
+            <Text variant="small">{busy ? 'Enviando' : pdf ? ADD_FILES_SHORT : 'Fotos'}</Text>
           </Pressable>
         ) : null}
       </ScrollView>
       <Viewer
         bucket={bucket}
-        path={open === null ? null : paths[open] ?? null}
-        title={open === null ? '' : `Foto ${open + 1} de ${paths.length}`}
+        path={position ? open : null}
+        title={position ? `Foto ${position.index + 1} de ${position.total}` : ''}
         onClose={() => setOpen(null)}
         onRemove={
           onRemove && open !== null
             ? () => {
-                onRemove(paths[open]);
+                onRemove(open);
                 setOpen(null);
               }
             : undefined
         }
       />
+      {onRemove ? (
+        <ActionSheet
+          visible={pdfMenu !== null}
+          onClose={() => setPdfMenu(null)}
+          title={PDF_MENU_TITLE}
+          actions={
+            pdfMenu
+              ? [
+                  { label: OPEN_PDF, icon: 'open-in-new', onPress: () => openPdf(pdfMenu) },
+                  { label: REMOVE_PDF, icon: 'trash-can-outline', destructive: true, onPress: () => onRemove(pdfMenu) },
+                ]
+              : []
+          }
+        />
+      ) : null}
     </>
   );
 }
@@ -80,6 +156,34 @@ function Thumb({ bucket, path, onPress }: { bucket: string; path: string; onPres
     <Pressable accessibilityRole="imagebutton" accessibilityLabel="Ver foto" onPress={onPress}>
       <View style={[styles.thumb, { backgroundColor: c.surfaceAlt, borderColor: c.border }]}>
         {url.data ? <Image source={{ uri: url.data }} style={StyleSheet.absoluteFill} contentFit="cover" /> : null}
+      </View>
+    </Pressable>
+  );
+}
+
+function PdfThumb({
+  bucket,
+  path,
+  removable,
+  onPress,
+}: {
+  bucket: string;
+  path: string;
+  removable: boolean;
+  onPress: () => void;
+}) {
+  const c = useColors();
+  // Sem prévia: a URL só é buscada para já estar pronta no toque.
+  usePhotoUrl(bucket, path);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={PDF_TILE_LABEL}
+      accessibilityHint={removable ? PDF_TILE_HINT_REMOVABLE : PDF_TILE_HINT}
+      onPress={onPress}>
+      <View style={[styles.thumb, styles.pdf, { backgroundColor: c.surfaceAlt, borderColor: c.border }]}>
+        <Icon name="file-pdf-box" size={34} color="primary" />
+        <Text variant="small">{PDF_TILE_TEXT}</Text>
       </View>
     </Pressable>
   );
@@ -124,6 +228,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
+  pdf: { alignItems: 'center', justifyContent: 'center', gap: space.xs },
   add: { alignItems: 'center', justifyContent: 'center', gap: space.xs, borderStyle: 'dashed', borderWidth: 1 },
   header: { padding: space.lg },
 });
