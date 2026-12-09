@@ -300,8 +300,8 @@ describe('termos de uso', () => {
   });
 
   it('o PDF do exame (09/12/2026): guardado como as fotos e lido pela IA como elas; a versão muda, e o aviso não volta', () => {
-    // O exame já mandava o laudo (em foto) à IA e o guardava: o PDF é o mesmo documento em outro formato. O texto diz que,
-    // com um modelo que não lê PDF, a OpenRouter tira o texto dele antes, com o leitor dela.
+    // O exame já mandava o laudo (em foto) à IA e o guardava: o PDF é o mesmo documento em outro formato. O texto diz que
+    // o PDF vai inteiro ao modelo: a função trava o leitor do próprio modelo, nunca o OCR de um terceiro.
     expect(TERMS_VERSION).toBe('2026-12-09');
     expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
     expect(termsNotice(['2026-11-24'])).toBeNull();
@@ -311,7 +311,8 @@ describe('termos de uso', () => {
     const ai = section('Inteligência artificial');
     expect(ai).toContain('de um exame (ou o PDF do exame)');
     expect(ai).toContain('Nesses casos a foto (ou o PDF), ou a sua mensagem, é enviada a um provedor de IA');
-    expect(ai).toContain('quando esse modelo não lê PDF, a OpenRouter tira antes o texto do PDF com o leitor de PDF dela.');
+    expect(ai).toContain('o PDF vai inteiro a esse modelo, sem passar por outro leitor de PDF.');
+    expect(ai).not.toContain('leitor de PDF dela');
     expect(ai).toContain('(a foto ou o PDF de um exame, e a foto de uma ficha de treino ou de um plano de dieta, ficam guardados;');
   });
 

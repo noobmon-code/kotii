@@ -113,13 +113,27 @@ export function looksLikePdf(head: Uint8Array): boolean {
   return false;
 }
 
-/** O PDF de um exame para a IA: recusa o que passa do limite ou não é PDF (o nome .pdf não garante). */
+/**
+ * O PDF tem a entrada /Encrypt (no trailer, ou no dicionário do xref em stream, que nunca é comprimido): está
+ * protegido por senha ou por trava. Os provedores de IA não leem esse PDF; o laboratório costuma mandar o laudo
+ * assim (com os dígitos do CPF como senha).
+ */
+export function pdfIsEncrypted(bytes: Uint8Array): boolean {
+  return /\/Encrypt(?=[\s<[/(])/.test(new TextDecoder('latin1').decode(bytes));
+}
+
+export const PDF_LOCKED =
+  'Este PDF tem senha, e a leitura com IA não abre PDF com senha. Mande fotos das páginas, ou o PDF sem senha.';
+
+/** O PDF de um exame para a IA: recusa o que passa do limite, o que não é PDF (o nome .pdf não garante) e o que tem senha. */
 export async function toVisionPdf(blob: Blob): Promise<VisionImage> {
   if (blob.size > MAX_PDF_BYTES) throw new ExtractionError('PDF grande demais.', 413);
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (!looksLikePdf(bytes.subarray(0, PDF_HEADER_WINDOW))) {
     throw new ExtractionError('O arquivo não é um PDF.', 400);
   }
+  // Antes da cota e da IA: a leitura falharia do mesmo jeito a cada tentativa, com uma mensagem que não diz por quê.
+  if (pdfIsEncrypted(bytes)) throw new ExtractionError(PDF_LOCKED, 422);
   return { base64: Buffer.from(bytes).toString('base64'), mediaType: PDF_MEDIA_TYPE };
 }
 
@@ -235,7 +249,11 @@ function messageText(content: unknown): string {
   return '';
 }
 
-function openRouterError(status: number, config: VisionConfig, subject: string): ExtractionError {
+// PDF só pelo leitor do próprio modelo: sem esta escolha, a OpenRouter
+// passaria o PDF de um modelo que não lê PDF pelo OCR de um terceiro.
+export const OPENROUTER_PDF_PLUGINS = [{ id: 'file-parser', pdf: { engine: 'native' } }];
+
+function openRouterError(status: number, config: VisionConfig, subject: string, pdf: boolean): ExtractionError {
   switch (status) {
     case 401:
       return new ExtractionError('Chave da OpenRouter inválida. Confira OPENROUTER_API_KEY no Supabase.', 502);
@@ -246,6 +264,12 @@ function openRouterError(status: number, config: VisionConfig, subject: string):
     case 400:
     case 404:
     case 413:
+      if (pdf) {
+        return new ExtractionError(
+          `O modelo "${config.model}" não leu o PDF. Confira ${config.modelEnv} (precisa ler PDF), ou mande fotos das páginas.`,
+          502,
+        );
+      }
       return new ExtractionError(
         `O modelo "${config.model}" recusou o pedido. Confira ${config.modelEnv} (precisa aceitar imagem).`,
         502,
@@ -262,6 +286,7 @@ async function extractWithOpenRouter<S extends z.ZodType>(input: ExtractInput<S>
   const { $schema: _dialect, ...responseSchema } = z.toJSONSchema(input.schema) as Record<string, unknown>;
   // Instruções vão na mensagem do usuário: modelos como o Gemma recusam
   // mensagem de sistema em alguns provedores da OpenRouter.
+  const pdf = input.images.some((image) => image.mediaType === PDF_MEDIA_TYPE);
   const prompt = `${input.system}\n\n${input.prompt}\n\nResponda somente com um objeto JSON válido neste schema:\n${JSON.stringify(responseSchema)}`;
 
   let response: Response;
@@ -289,6 +314,7 @@ async function extractWithOpenRouter<S extends z.ZodType>(input: ExtractInput<S>
           type: 'json_schema',
           json_schema: { name: input.schemaName, strict: true, schema: responseSchema },
         },
+        ...(pdf ? { plugins: OPENROUTER_PDF_PLUGINS } : {}),
       }),
       signal: AbortSignal.timeout(120_000),
     });
@@ -302,7 +328,7 @@ async function extractWithOpenRouter<S extends z.ZodType>(input: ExtractInput<S>
   if (!response.ok || body?.error) {
     const status = Number(body?.error?.code) || response.status;
     console.error('openrouter error', status, body?.error?.message);
-    throw openRouterError(status, input.config, input.subject);
+    throw openRouterError(status, input.config, input.subject, pdf);
   }
 
   const choice = body?.choices?.[0];

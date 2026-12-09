@@ -34,13 +34,21 @@ function photoUrlKey(bucket: string, path: string | null) {
   return ['photoUrl', bucket, path] as const;
 }
 
-function usePhotoUrl(bucket: string, path: string | null) {
+function usePhotoUrl(bucket: string, path: string | null, { keepFresh = false }: { keepFresh?: boolean } = {}) {
   return useQuery({
     queryKey: photoUrlKey(bucket, path),
     enabled: Boolean(path),
     staleTime: URL_STALE_MS,
+    // O PDF abre pela URL guardada (no navegador, no mesmo toque): assinada de novo a cada 8 minutos, ela não vence
+    // com a tela aberta, como venceria só com o staleTime (que só volta a buscar ao montar, focar ou reconectar).
+    refetchInterval: keepFresh ? URL_STALE_MS : false,
     queryFn: async () => signedImageUrl(bucket, path!),
   });
+}
+
+/** A URL assinada de fato e há menos de `URL_STALE_MS`: ainda vale para abrir agora. */
+function validUrl(state: { data?: string | null; dataUpdatedAt: number } | undefined): string | null {
+  return state?.data && Date.now() - state.dataUpdatedAt < URL_STALE_MS ? state.data : null;
 }
 
 /**
@@ -71,12 +79,14 @@ export function PhotoStrip({
   const position = open ? photoPosition(paths, open) : null;
 
   async function openPdf(path: string) {
-    // A URL já veio com a miniatura: aberta no mesmo toque, o navegador não a trata como janela não pedida.
-    const ready = queryClient.getQueryData<string | null>(photoUrlKey(bucket, path));
+    const key = photoUrlKey(bucket, path);
+    // A URL já veio com a miniatura: aberta no mesmo toque, o navegador não a trata como janela não pedida. Só vale
+    // a que foi assinada de fato e há menos de 8 minutos (ela vence em 10); senão, assina de novo agora, sem o cache:
+    // uma assinatura que falhou fica guardada como null e não pode responder ao "tente de novo".
     const url =
-      ready ??
+      validUrl(queryClient.getQueryState<string | null>(key)) ??
       (await queryClient
-        .fetchQuery({ queryKey: photoUrlKey(bucket, path), queryFn: () => signedImageUrl(bucket, path), staleTime: URL_STALE_MS })
+        .fetchQuery({ queryKey: key, queryFn: () => signedImageUrl(bucket, path), staleTime: 0 })
         .catch(() => null));
     if (!url || !(await openDocument(url))) notify(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
   }
@@ -173,8 +183,8 @@ function PdfThumb({
   onPress: () => void;
 }) {
   const c = useColors();
-  // Sem prévia: a URL só é buscada para já estar pronta no toque.
-  usePhotoUrl(bucket, path);
+  // Sem prévia: a URL só é buscada para já estar pronta (e valendo) no toque.
+  usePhotoUrl(bucket, path, { keepFresh: true });
   return (
     <Pressable
       accessibilityRole="button"

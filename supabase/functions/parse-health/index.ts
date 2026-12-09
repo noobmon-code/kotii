@@ -42,8 +42,10 @@ const CORS = {
 };
 
 const MAX_IMAGES = 6;
-// Soma dos arquivos (fotos e PDF): mantém o pedido abaixo do limite de tamanho das APIs.
-const MAX_TOTAL_BYTES = 16_000_000;
+// Soma dos arquivos (fotos e PDF): mantém o pedido abaixo do limite de tamanho das APIs (32 MB na Anthropic; em
+// base64, 22 MB viram uns 29,3 MB). O mesmo da leitura das notas (MAX_TOTAL_IMAGE_BYTES); com fotos só, reduzidas
+// pelo app, os 16 MB de antes bastavam, mas um exame pode ter dois PDFs de até 10 MB.
+const MAX_TOTAL_BYTES = 22_000_000;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -121,7 +123,9 @@ Deno.serve(async (req) => {
       const { data: blob, error } = await db.storage.from('health').download(path);
       if (error || !blob) return json({ error: pdf ? 'PDF não encontrado.' : 'Imagem não encontrada.' }, 404);
       totalBytes += blob.size;
-      if (totalBytes > MAX_TOTAL_BYTES) return json({ error: 'Arquivos grandes demais. Envie menos páginas.' }, 413);
+      if (totalBytes > MAX_TOTAL_BYTES) {
+        return json({ error: 'Os arquivos passam do que a leitura com IA aceita de uma vez. Tire algum e leia de novo.' }, 413);
+      }
       images.push(pdf ? await toVisionPdf(blob) : await toVisionImage(blob, mediaType!));
     }
     const ticket = await takeAiQuota(db, 'photo');

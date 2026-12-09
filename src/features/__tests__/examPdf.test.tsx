@@ -5,7 +5,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 
 import ExamScreen from '@/app/exame/[id]';
 import { readHealthDocument, useSaveExam } from '@/data/health';
-import { removeImages } from '@/data/images';
+import { removeImages, signedImageUrl } from '@/data/images';
 import { pickPdf, uploadPdf } from '@/data/pdf';
 import {
   ADD_FILES_LABEL,
@@ -77,7 +77,7 @@ jest.mock('@/data/health', () => ({
   })),
 }));
 jest.mock('@/data/images', () => ({
-  signedImageUrl: async (_bucket: string, path: string) => `https://arquivos/${path}`,
+  signedImageUrl: jest.fn(async (_bucket: string, path: string): Promise<string | null> => `https://arquivos/${path}`),
   uploadImages: jest.fn(async () => []),
   removeImages: jest.fn(async () => undefined),
   pickImages: jest.fn(async () => []),
@@ -113,6 +113,7 @@ beforeEach(() => {
   jest.mocked(pickPdf).mockClear();
   jest.mocked(readHealthDocument).mockClear();
   jest.mocked(removeImages).mockClear();
+  jest.mocked(signedImageUrl).mockClear();
   mockSave.mutate.mockClear();
 });
 
@@ -180,6 +181,30 @@ describe('o PDF no exame', () => {
   });
 });
 
+describe('remover durante um envio', () => {
+  it('a foto removida enquanto o PDF sobe não volta quando o envio termina, nem vai para a leitura ou para o exame', async () => {
+    await render(<ExamScreen />);
+    let finish: (path: string) => void = () => undefined;
+    jest.mocked(uploadPdf).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    jest.mocked(askYesNo).mockResolvedValueOnce(true);
+    await act(async () => labelled(ADD_FILES_LABEL)[0].props.onPress());
+    await act(async () => action(sheetTitled('Pedido ou laudo'), CHOOSE_PDF)!.onPress());
+    // Enquanto sobe, a pessoa abre a foto que já estava e a remove.
+    await act(async () => labelled('Ver foto')[0].props.onPress());
+    const remove = tree.root.findAll((n) => n.props.label === 'Remover foto' && typeof n.props.onPress === 'function')[0];
+    await act(async () => remove.props.onPress());
+    expect(labelled('Ver foto')).toHaveLength(0);
+    await act(async () => finish('h1/123-abc.pdf'));
+    await act(async () => undefined);
+    expect(labelled('Ver foto')).toHaveLength(0);
+    expect(labelled(PDF_TILE_LABEL)).toHaveLength(1);
+    expect(readHealthDocument).toHaveBeenCalledWith('exam', ['h1/123-abc.pdf']);
+    const button = tree.root.findAll((n) => n.props.title === 'Salvar exame' && typeof n.props.onPress === 'function')[0];
+    await act(async () => button.props.onPress());
+    expect(mockSave.mutate.mock.calls[0][0]).toMatchObject({ values: { file_paths: ['h1/123-abc.pdf'] } });
+  });
+});
+
 describe('a casinha do PDF na faixa', () => {
   it('no formulário, abre um menu: "Abrir o PDF" abre a URL assinada fora do app, "Remover o PDF" tira da faixa', async () => {
     const onRemove = jest.fn();
@@ -216,6 +241,31 @@ describe('a casinha do PDF na faixa', () => {
     const viewer = tree.root.findByType(SheetModal);
     expect(viewer.props.visible).toBe(true);
     expect(texts(viewer)).toContain('Foto 2 de 2');
+  });
+
+  it('abre só a URL que vale: a assinada há 8 minutos ou mais, ou a que falhou (null), é assinada de novo no toque', async () => {
+    await render(<PhotoStrip bucket="health" paths={['h1/laudo.pdf']} />);
+    await act(async () => undefined);
+    const key = ['photoUrl', 'health', 'h1/laudo.pdf'];
+    // Assinada há 9 minutos (ela vence em 10): a tela ficou aberta sem voltar a buscar.
+    client.setQueryData(key, 'https://arquivos/velha', { updatedAt: Date.now() - 9 * 60_000 });
+    jest.mocked(signedImageUrl).mockClear();
+    jest.mocked(signedImageUrl).mockResolvedValueOnce('https://arquivos/nova');
+    await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+    expect(signedImageUrl).toHaveBeenCalledWith('health', 'h1/laudo.pdf');
+    expect(openDocument).toHaveBeenLastCalledWith('https://arquivos/nova');
+
+    // A assinatura que falhou fica no cache como null, ainda "fresca": o toque assina de novo em vez de repetir o aviso.
+    client.setQueryData(key, null);
+    jest.mocked(signedImageUrl).mockResolvedValueOnce('https://arquivos/depois-da-falha');
+    await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+    expect(openDocument).toHaveBeenLastCalledWith('https://arquivos/depois-da-falha');
+
+    // A recém-assinada abre direto, sem outra assinatura.
+    jest.mocked(signedImageUrl).mockClear();
+    await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+    expect(signedImageUrl).not.toHaveBeenCalled();
+    expect(openDocument).toHaveBeenLastCalledWith('https://arquivos/depois-da-falha');
   });
 
   it('a faixa que não aceita PDF segue dizendo "Fotos"', async () => {

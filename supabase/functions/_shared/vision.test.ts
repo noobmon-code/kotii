@@ -10,6 +10,8 @@ import {
   MAX_PDF_BYTES,
   mediaTypeOf,
   parseModelJson,
+  PDF_LOCKED,
+  pdfIsEncrypted,
   toVisionPdf,
   type VisionConfig,
   visionConfig,
@@ -242,6 +244,45 @@ Deno.test('OpenRouter: a PDF goes as a file part with a data URL, next to the ph
   });
   assertEquals(content[1], { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } });
   assertEquals(content[2].type, 'text');
-  // Sem plugin escolhido: a OpenRouter usa o leitor de PDF do próprio modelo, ou o dela quando ele não lê PDF.
+  // Só o leitor do próprio modelo: nunca o OCR de um terceiro.
+  assertEquals(seen.request!.plugins, [{ id: 'file-parser', pdf: { engine: 'native' } }]);
+});
+
+Deno.test('OpenRouter: only photos go without plugins', async () => {
+  const seen: { request?: Record<string, unknown> } = {};
+  const body = { choices: [{ message: { content: JSON.stringify(answer) } }] };
+  await extractStructured({ ...base, config: openRouter, fetchImpl: fakeFetch(200, body, seen) });
   assertEquals('plugins' in seen.request!, false);
+});
+
+Deno.test('OpenRouter: a model that does not read PDF says so, names the setting, and offers photos', async () => {
+  for (const status of [400, 404, 413]) {
+    const err = await assertRejects(
+      () =>
+        extractStructured({
+          ...base,
+          images: [pdfImage],
+          config: openRouter,
+          fetchImpl: fakeFetch(status, { error: { code: status, message: 'no endpoint supports file input' } }),
+        }),
+      ExtractionError,
+    );
+    assertEquals(err.status, 502, 'a 502 gives the quota back');
+    assertEquals(err.message.includes('não leu o PDF'), true, err.message);
+    assertEquals(err.message.includes('RECEIPT_MODEL'), true, err.message);
+    assertEquals(err.message.includes('fotos das páginas'), true, err.message);
+  }
+});
+
+Deno.test('PDF: one with a password (/Encrypt in the trailer or in the xref stream) is refused before the AI, with why', async () => {
+  const trailer = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<< /Size 9 /Root 1 0 R /Encrypt 8 0 R >>\n%%EOF');
+  const xrefStream = new TextEncoder().encode('%PDF-1.7\n9 0 obj\n<</Type/XRef/Size 10/Encrypt<</Filter/Standard>>/Root 1 0 R>>stream\n..');
+  assertEquals(pdfIsEncrypted(trailer), true);
+  assertEquals(pdfIsEncrypted(xrefStream), true);
+  assertEquals(pdfIsEncrypted(PDF), false);
+  // Uma palavra que só começa como a entrada não conta.
+  assertEquals(pdfIsEncrypted(new TextEncoder().encode('%PDF-1.4\n/EncryptMetadata false')), false);
+  const locked = await assertRejects(() => toVisionPdf(new Blob([trailer])), ExtractionError);
+  assertEquals(locked.status, 422);
+  assertEquals(locked.message, PDF_LOCKED);
 });

@@ -14,7 +14,14 @@ import { notify } from '@/ui/dialogs';
  */
 export function useDraftPhotos(bucket: string, initial: string[]) {
   const householdId = useHouseholdId();
-  const [paths, setPaths] = useState(initial);
+  const [paths, setPathsState] = useState(initial);
+  // A lista de agora, também para quem a lê depois de esperar: um envio que termina monta a lista nova sobre ela, e
+  // não sobre a do toque que o começou (o que se removeu durante o envio, e um PDF de 10 MB demora, voltaria).
+  const latest = useRef(initial);
+  const setPaths = (next: string[]) => {
+    latest.current = next;
+    setPathsState(next);
+  };
   const [uploading, setUploading] = useState(false);
   const unsaved = useRef<string[]>([]);
   const removed = useRef<string[]>([]);
@@ -40,7 +47,7 @@ export function useDraftPhotos(bucket: string, initial: string[]) {
         return null;
       }
       unsaved.current.push(...added);
-      const next = [...paths, ...added];
+      const next = [...latest.current, ...added];
       setPaths(next);
       return next;
     } catch (err) {
@@ -62,7 +69,7 @@ export function useDraftPhotos(bucket: string, initial: string[]) {
   }
 
   function remove(path: string) {
-    setPaths((current) => current.filter((p) => p !== path));
+    setPaths(latest.current.filter((p) => p !== path));
     if (unsaved.current.includes(path)) {
       unsaved.current = unsaved.current.filter((p) => p !== path);
       removeImages(bucket, [path]).catch(() => undefined);
