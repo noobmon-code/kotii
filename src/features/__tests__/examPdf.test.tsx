@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
+import { Platform } from 'react-native';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 
 import ExamScreen from '@/app/exame/[id]';
@@ -14,12 +15,15 @@ import {
   OPEN_PDF,
   PDF_MENU_TITLE,
   PDF_NOT_READY,
+  PDF_OPEN_FAILED,
+  PDF_OPEN_FAILED_TITLE,
+  PDF_TAB_BLOCKED,
   PDF_TILE_LABEL,
   PDF_UPLOAD_FAILED_TITLE,
   REMOVE_PDF,
 } from '@/domain/pdfFiles';
 import { PhotoStrip } from '@/features/PhotoStrip';
-import { openDocument } from '@/lib/openLink';
+import { openDocument, openDocumentTab, type DocumentTab } from '@/lib/openLink';
 import { ActionSheet, type SheetAction } from '@/ui/ActionSheet';
 import { askYesNo, notify } from '@/ui/dialogs';
 import { SheetModal } from '@/ui/SheetModal';
@@ -88,7 +92,10 @@ jest.mock('@/data/pdf', () => ({
 }));
 jest.mock('@/lib/auth', () => ({ useHouseholdId: () => 'h1' }));
 jest.mock('@/lib/supabase', () => ({ errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)) }));
-jest.mock('@/lib/openLink', () => ({ openDocument: jest.fn(async () => true) }));
+jest.mock('@/lib/openLink', () => ({
+  openDocument: jest.fn(async () => true),
+  openDocumentTab: jest.fn((): DocumentTab | null => null),
+}));
 jest.mock('@/ui/dialogs', () => ({
   askYesNo: jest.fn(async () => false),
   notify: jest.fn(),
@@ -109,6 +116,7 @@ beforeEach(() => {
   jest.mocked(askYesNo).mockClear();
   jest.mocked(notify).mockClear();
   jest.mocked(openDocument).mockClear();
+  jest.mocked(openDocumentTab).mockReset();
   jest.mocked(uploadPdf).mockClear();
   jest.mocked(pickPdf).mockClear();
   jest.mocked(readHealthDocument).mockClear();
@@ -266,6 +274,60 @@ describe('a casinha do PDF na faixa', () => {
     await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
     expect(signedImageUrl).not.toHaveBeenCalled();
     expect(openDocument).toHaveBeenLastCalledWith('https://arquivos/depois-da-falha');
+  });
+
+  describe('no navegador', () => {
+    function fakeTab(showWorks = true) {
+      return { show: jest.fn((_url: string) => showWorks), close: jest.fn() };
+    }
+
+    it('a aba abre no próprio toque, antes de assinar a URL que venceu: o navegador não a bloqueia; depois vai ao PDF', async () => {
+      await render(<PhotoStrip bucket="health" paths={['h1/laudo.pdf']} />);
+      await act(async () => undefined);
+      const replaced = jest.replaceProperty(Platform, 'OS', 'web');
+      try {
+        const tab = fakeTab();
+        jest.mocked(openDocumentTab).mockReturnValueOnce(tab);
+        // Assinada há 9 minutos: o toque assina de novo.
+        client.setQueryData(['photoUrl', 'health', 'h1/laudo.pdf'], 'https://arquivos/velha', { updatedAt: Date.now() - 9 * 60_000 });
+        jest.mocked(signedImageUrl).mockClear();
+        jest.mocked(signedImageUrl).mockResolvedValueOnce('https://arquivos/nova');
+        await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+        expect(jest.mocked(openDocumentTab).mock.invocationCallOrder[0]).toBeLessThan(
+          jest.mocked(signedImageUrl).mock.invocationCallOrder[0],
+        );
+        expect(tab.show).toHaveBeenCalledWith('https://arquivos/nova');
+        expect(tab.close).not.toHaveBeenCalled();
+        expect(openDocument).not.toHaveBeenCalled();
+        expect(notify).not.toHaveBeenCalled();
+      } finally {
+        replaced.restore();
+      }
+    });
+
+    it('o navegador bloqueou a aba: avisa como permitir, sem assinar nada; a assinatura que falha fecha a aba e avisa', async () => {
+      await render(<PhotoStrip bucket="health" paths={['h1/laudo.pdf']} />);
+      await act(async () => undefined);
+      const replaced = jest.replaceProperty(Platform, 'OS', 'web');
+      try {
+        client.setQueryData(['photoUrl', 'health', 'h1/laudo.pdf'], null);
+        jest.mocked(signedImageUrl).mockClear();
+        await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+        expect(notify).toHaveBeenLastCalledWith(PDF_OPEN_FAILED_TITLE, PDF_TAB_BLOCKED);
+        expect(signedImageUrl).not.toHaveBeenCalled();
+
+        const tab = fakeTab();
+        jest.mocked(openDocumentTab).mockReturnValueOnce(tab);
+        jest.mocked(signedImageUrl).mockRejectedValueOnce(new Error('sem rede'));
+        await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+        expect(tab.close).toHaveBeenCalled();
+        expect(tab.show).not.toHaveBeenCalled();
+        expect(notify).toHaveBeenLastCalledWith(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
+        expect(openDocument).not.toHaveBeenCalled();
+      } finally {
+        replaced.restore();
+      }
+    });
   });
 
   it('a faixa que não aceita PDF segue dizendo "Fotos"', async () => {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 import { MAX_PDF_BYTES, NOT_A_PDF, PDF_NOT_READY, PDF_TOO_BIG } from '@/domain/pdfFiles';
 
-import { pickPdf, uploadPdf, type PickedPdf } from '../pdf';
+import { knownPdfSize, pickPdf, uploadPdf, type PickedPdf } from '../pdf';
 
 // O PDF do exame com o seletor e o storage de mentira: o que é recusado antes de ler ou de enviar, o caminho e o tipo
 // com que vai, e o bucket de antes da migração, que recusa o PDF.
@@ -21,6 +21,15 @@ jest.mock('@/lib/supabase', () => ({
 
 const mockGetDocument = jest.fn(async (_options: unknown): Promise<unknown> => ({ canceled: true, assets: null }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: (options: unknown) => mockGetDocument(options) }));
+
+// O arquivo copiado para o cache, no aparelho: só o tamanho (0 quando não dá para ler).
+let mockDeviceSize = 0;
+const mockDeviceFile = jest.fn((uri: string) => ({ uri, size: mockDeviceSize }));
+jest.mock('expo-file-system', () => ({
+  File: function DeviceFile(this: unknown, uri: string) {
+    return mockDeviceFile(uri);
+  },
+}));
 
 const PDF_TEXT = '%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF';
 
@@ -79,6 +88,40 @@ describe('enviar o PDF', () => {
     }
     expect(fetchMock).toHaveBeenCalledWith('file:///cache/laudo.pdf');
     expect(mockUpload).toHaveBeenCalledTimes(1);
+  });
+
+  it('no aparelho, sem o tamanho do seletor, o tamanho do arquivo no cache recusa o PDF grande antes de lê-lo', async () => {
+    const fetchMock = jest.fn(async (_uri: string) => ({ arrayBuffer: async () => new ArrayBuffer(0) }));
+    const original = global.fetch;
+    global.fetch = fetchMock as unknown as typeof fetch;
+    mockDeviceSize = MAX_PDF_BYTES + 1;
+    try {
+      await expect(
+        uploadPdf('health', 'h1', { uri: 'file:///cache/enorme.pdf', name: 'enorme.pdf', size: null, file: null }),
+      ).rejects.toThrow(PDF_TOO_BIG);
+    } finally {
+      global.fetch = original;
+      mockDeviceSize = 0;
+    }
+    expect(mockDeviceFile).toHaveBeenCalledWith('file:///cache/enorme.pdf');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockUpload).not.toHaveBeenCalled();
+  });
+
+  it('o tamanho sem ler o arquivo: o do seletor, o do File do navegador, o do cache do aparelho; 0 não é tamanho', () => {
+    mockDeviceFile.mockClear();
+    const picked = { uri: 'file:///cache/laudo.pdf', name: 'laudo.pdf', file: null };
+    expect(knownPdfSize({ ...picked, size: 1234 })).toBe(1234);
+    expect(knownPdfSize({ ...picked, size: null, file: { size: 99 } as File })).toBe(99);
+    expect(mockDeviceFile).not.toHaveBeenCalled();
+    mockDeviceSize = 5000;
+    expect(knownPdfSize({ ...picked, size: null })).toBe(5000);
+    mockDeviceSize = 0;
+    expect(knownPdfSize({ ...picked, size: null })).toBeNull();
+    mockDeviceFile.mockImplementationOnce(() => {
+      throw new Error('sem acesso');
+    });
+    expect(knownPdfSize({ ...picked, size: null })).toBeNull();
   });
 
   it('recusa sem enviar o que passa de 10 MB (pelo tamanho informado, sem ler) e o que não é PDF', async () => {

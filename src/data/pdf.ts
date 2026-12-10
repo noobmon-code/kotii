@@ -3,6 +3,8 @@
 // domain/pdfFiles.ts.
 
 import * as DocumentPicker from 'expo-document-picker';
+import { File as DeviceFile } from 'expo-file-system';
+import { Platform } from 'react-native';
 
 import { MAX_PDF_BYTES, PDF_HEADER_WINDOW, PDF_NOT_READY, PDF_TOO_BIG, pdfFileError } from '@/domain/pdfFiles';
 import { supabase } from '@/lib/supabase';
@@ -31,6 +33,24 @@ export async function pickPdf(): Promise<PickedPdf | null> {
   return { uri: asset.uri, name: asset.name, size: asset.size ?? null, file: asset.file ?? null };
 }
 
+/**
+ * O tamanho do arquivo sem lê-lo: o que o seletor informou; no navegador, o do próprio File; no aparelho, o do
+ * arquivo copiado para o cache (o seletor do Android às vezes não diz o tamanho). null só quando nada disso responde:
+ * aí o arquivo é lido e o tamanho conferido depois, como antes.
+ */
+export function knownPdfSize(pdf: PickedPdf): number | null {
+  if (pdf.size != null) return pdf.size;
+  if (pdf.file) return pdf.file.size;
+  if (Platform.OS === 'web') return null;
+  try {
+    // 0 quando o arquivo não existe ou não pode ser lido: não é um tamanho.
+    const size = new DeviceFile(pdf.uri).size;
+    return size > 0 ? size : null;
+  } catch {
+    return null;
+  }
+}
+
 async function pdfBytes(pdf: PickedPdf): Promise<ArrayBuffer> {
   if (pdf.file) return pdf.file.arrayBuffer();
   const response = await fetch(pdf.uri);
@@ -48,8 +68,9 @@ function refusedSize(error: { message?: string; statusCode?: string | number }):
 
 /** Confere o arquivo e o envia para <bucket>/<casa>/<arquivo>.pdf; devolve o caminho. */
 export async function uploadPdf(bucket: string, householdId: string, pdf: PickedPdf): Promise<string> {
-  // O tamanho informado já basta para recusar sem ler o arquivo todo.
-  if (pdf.size != null && pdf.size > MAX_PDF_BYTES) throw new Error(PDF_TOO_BIG);
+  // O tamanho, lido sem abrir o arquivo, já basta para recusar: um PDF enorme não chega a ser carregado na memória.
+  const size = knownPdfSize(pdf);
+  if (size != null && size > MAX_PDF_BYTES) throw new Error(PDF_TOO_BIG);
   const bytes = await pdfBytes(pdf);
   const head = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, PDF_HEADER_WINDOW));
   const problem = pdfFileError(bytes.byteLength, head);

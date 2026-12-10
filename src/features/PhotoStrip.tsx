@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { signedImageUrl } from '@/data/images';
 import {
@@ -12,6 +12,7 @@ import {
   PDF_MENU_TITLE,
   PDF_OPEN_FAILED,
   PDF_OPEN_FAILED_TITLE,
+  PDF_TAB_BLOCKED,
   PDF_TILE_HINT,
   PDF_TILE_HINT_REMOVABLE,
   PDF_TILE_LABEL,
@@ -19,7 +20,7 @@ import {
   photoPosition,
   REMOVE_PDF,
 } from '@/domain/pdfFiles';
-import { openDocument } from '@/lib/openLink';
+import { openDocument, openDocumentTab } from '@/lib/openLink';
 import { ActionSheet } from '@/ui/ActionSheet';
 import { notify } from '@/ui/dialogs';
 import { Icon, IconButton, Row, Text } from '@/ui/primitives';
@@ -39,7 +40,7 @@ function usePhotoUrl(bucket: string, path: string | null, { keepFresh = false }:
     queryKey: photoUrlKey(bucket, path),
     enabled: Boolean(path),
     staleTime: URL_STALE_MS,
-    // O PDF abre pela URL guardada (no navegador, no mesmo toque): assinada de novo a cada 8 minutos, ela não vence
+    // O PDF abre pela URL guardada, sem esperar uma assinatura nova: assinada de novo a cada 8 minutos, ela não vence
     // com a tela aberta, como venceria só com o staleTime (que só volta a buscar ao montar, focar ou reconectar).
     refetchInterval: keepFresh ? URL_STALE_MS : false,
     queryFn: async () => signedImageUrl(bucket, path!),
@@ -80,14 +81,27 @@ export function PhotoStrip({
 
   async function openPdf(path: string) {
     const key = photoUrlKey(bucket, path);
-    // A URL já veio com a miniatura: aberta no mesmo toque, o navegador não a trata como janela não pedida. Só vale
-    // a que foi assinada de fato e há menos de 8 minutos (ela vence em 10); senão, assina de novo agora, sem o cache:
-    // uma assinatura que falhou fica guardada como null e não pode responder ao "tente de novo".
+    // No navegador, a aba abre já no toque, antes de qualquer espera: aberta depois de assinar a URL, o navegador a
+    // bloquearia como janela não pedida, sem aviso (openDocumentTab). Bloqueada mesmo assim, a pessoa fica sabendo.
+    const web = Platform.OS === 'web';
+    const tab = web ? openDocumentTab() : null;
+    if (web && !tab) {
+      notify(PDF_OPEN_FAILED_TITLE, PDF_TAB_BLOCKED);
+      return;
+    }
+    // A URL já veio com a miniatura. Só vale a que foi assinada de fato e há menos de 8 minutos (ela vence em 10);
+    // senão, assina de novo agora, sem o cache: uma assinatura que falhou fica guardada como null e não pode
+    // responder ao "tente de novo".
     const url =
       validUrl(queryClient.getQueryState<string | null>(key)) ??
       (await queryClient
         .fetchQuery({ queryKey: key, queryFn: () => signedImageUrl(bucket, path), staleTime: 0 })
         .catch(() => null));
+    if (tab) {
+      if (!url) tab.close();
+      if (!url || !tab.show(url)) notify(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
+      return;
+    }
     if (!url || !(await openDocument(url))) notify(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
   }
 
