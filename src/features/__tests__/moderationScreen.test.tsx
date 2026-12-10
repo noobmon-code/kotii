@@ -4,11 +4,12 @@ import { Linking } from 'react-native';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 
 import StoreNamesModerationScreen from '@/app/moderacao';
-import { MODERATION_EMPTY, MODERATION_ONLY, type StoreNameReview } from '@/domain/storeModeration';
+import { MODERATION_EMPTY, MODERATION_ONLY, MODERATION_SMALL_COUNTS, type StoreNameReview } from '@/domain/storeModeration';
 import { notify } from '@/ui/dialogs';
 
 // A tela da moderação dos nomes dos mercados com o banco de mentira: quem não modera não vê nada (e a lista nem é
 // pedida), as abas, o que cada CNPJ mostra, e as decisões (o nome padrão, ficar com o da nota, consultar de novo).
+// Abaixo de 5 casas, nem o número de casas nem os apelidos que elas deram (decisão do dono em 08/12/2026).
 
 type Rpc = (name: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
 const mockDb = {
@@ -52,7 +53,7 @@ const row = (cnpj: string, patch: Partial<StoreNameReview> = {}): StoreNameRevie
   receita_activity: null,
   note_name: null,
   address: null,
-  households: 1,
+  households: null,
   nicknames: [],
   company_names: [],
   ...patch,
@@ -101,8 +102,11 @@ beforeEach(() => {
     row('47508411000156', {
       note_name: CBD,
       address: 'Av. Epitácio Pessoa, 4200',
-      households: 2,
-      nicknames: [{ name: 'Pão de Açúcar', households: 1 }],
+      households: 7,
+      nicknames: [
+        { name: 'Pão de Açúcar', households: 6 },
+        { name: 'Pão de Açúcar Miramar', households: 5 },
+      ],
       receita_name: CBD,
     }),
     row('06057223000171', { name: 'ASSAI ATACADISTA', source: 'receita', receita_status: 'ok', receita_trade_name: 'ASSAI ATACADISTA' }),
@@ -138,10 +142,11 @@ describe('a moderação dos nomes dos mercados', () => {
     expect(text).toContain('Na Receita (1)');
     expect(text).toContain('Com nome (1)');
     expect(text).toContain(CBD);
-    expect(text).toContain('CNPJ 47.508.411/0001-56 · em 2 casas');
+    expect(text).toContain('CNPJ 47.508.411/0001-56 · em 7 casas');
     expect(text).toContain('Av. Epitácio Pessoa, 4200');
     expect(text).toContain('Sem nome fantasia na Receita.');
-    expect(text).toContain('Apelidos nas casas: Pão de Açúcar');
+    expect(text).toContain('Apelidos nas casas: Pão de Açúcar (6 casas), Pão de Açúcar Miramar (5 casas)');
+    expect(text).toContain(MODERATION_SMALL_COUNTS);
     // A razão social é o próprio nome da nota: não se repete.
     expect(text).not.toContain('Razão social');
     expect(field().props.value).toBe('Pão de Açúcar');
@@ -227,6 +232,29 @@ describe('a moderação dos nomes dos mercados', () => {
     await act(async () => fail({ data: null, error: { code: '42501', message: 'Só a moderação muda o nome dos mercados.' } }));
     await settle();
     expect(notify).toHaveBeenCalledWith('Não deu para salvar o nome', 'Só a moderação muda o nome dos mercados.');
+  });
+
+  it('abaixo de 5 casas, "menos de 5" e nenhum apelido, também com o que um banco de antes da migração manda', async () => {
+    mockDb.rows = [
+      // Como o banco novo manda: sem o número, e sem os apelidos de menos de 5 casas.
+      row('47508411000156', { note_name: CBD, receita_trade_name: 'PAO DE ACUCAR' }),
+      // Como o banco de antes mandava: o número de casas e o apelido de uma casa só.
+      row('31345678000195', {
+        note_name: 'JOSE DA SILVA',
+        households: 2,
+        nicknames: [{ name: 'Zé da esquina', households: 1 }],
+      }),
+    ];
+    await mount();
+    const text = page();
+    expect(text).toContain('CNPJ 47.508.411/0001-56 · em menos de 5 casas');
+    expect(text).toContain('CNPJ 31.345.678/0001-95 · em menos de 5 casas');
+    expect(text).not.toContain('Zé da esquina');
+    expect(text).not.toContain('Apelidos nas casas');
+    expect(text).not.toContain('2 casas');
+    // O campo não traz o apelido de uma casa: o nome fantasia da Receita, ou nada.
+    const fields = renderer!.root.findAll((node) => node.props.label === 'Nome padrão' && typeof node.props.onChangeText === 'function');
+    expect(fields.map((node) => node.props.value)).toEqual(['PAO DE ACUCAR', '']);
   });
 
   it('a aba vazia diz que não há nada', async () => {

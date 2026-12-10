@@ -1,8 +1,7 @@
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
-import { Image } from 'expo-image';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { useFreezePantryItems, useFreezer } from '@/data/freezer';
 import { fetchPantryNear } from '@/data/home';
@@ -18,7 +17,6 @@ import {
 import {
   newReceiptItemId,
   ReceiptCorrectionRefused,
-  receiptImageUrl,
   useAddConfirmedReceiptItem,
   useChangeReceiptItemProduct,
   useConfirmedNear,
@@ -205,7 +203,6 @@ import { Actions, Columns, useDesktop } from '@/ui/desktop';
 import { askYesNo, confirmAction, notify } from '@/ui/dialogs';
 import { moveFocus } from '@/ui/focus';
 import { PickerModal } from '@/ui/PickerModal';
-import { SheetModal } from '@/ui/SheetModal';
 import {
   Badge,
   Button,
@@ -355,7 +352,6 @@ export default function ReceiptScreen() {
   const [packaged, setPackaged] = useState<ReadonlySet<string>>(new Set());
   // Ovos em que a pessoa disse "Não sei" quantos vêm: só nesta tela.
   const [packSkipped, setPackSkipped] = useState<ReadonlySet<string>>(new Set());
-  const [imageUrls, setImageUrls] = useState<string[] | null>(null);
   const [checkingPantry, setCheckingPantry] = useState(false);
   // Trava já no toque: o estado só muda no próximo render.
   const confirming = useRef(false);
@@ -1101,14 +1097,6 @@ export default function ReceiptScreen() {
     }
   }
 
-  const photos = receipt.image_path ? [receipt.image_path, ...(receipt.extra_image_paths ?? [])] : [];
-
-  async function showImages() {
-    const urls = (await Promise.all(photos.map((path) => receiptImageUrl(path)))).filter((url): url is string => Boolean(url));
-    if (urls.length) setImageUrls(urls);
-    else notify('Imagem indisponível');
-  }
-
   /**
    * Com um valor a caminho, o toque que pediria outra gravação não entra (uma por vez: o segundo gravaria sobre a
    * linha de antes). No mesmo item é o toque repetido, o mesmo valor: calado. Com outro item gravando, a pessoa fica
@@ -1440,7 +1428,7 @@ export default function ReceiptScreen() {
           isDraft ? 'Descartar nota' : 'Excluir nota',
           isDraft ? 'Os itens lidos serão apagados.' : 'Os preços desta nota saem do comparativo. Itens já na despensa continuam.',
           isDraft ? 'Descartar' : 'Excluir',
-          () => deleteReceipt.mutate(photos, { onSuccess: () => router.back(), onError }),
+          () => deleteReceipt.mutate(undefined, { onSuccess: () => router.back(), onError }),
         );
       }}
     />
@@ -1502,7 +1490,7 @@ export default function ReceiptScreen() {
                         'Excluir esta nota?',
                         'Os itens lidos nesta revisão serão apagados. A outra nota continua como está.',
                         'Excluir',
-                        () => deleteReceipt.mutate(photos, { onSuccess: () => router.back(), onError }),
+                        () => deleteReceipt.mutate(undefined, { onSuccess: () => router.back(), onError }),
                       );
                     }}
                   />
@@ -1596,15 +1584,6 @@ export default function ReceiptScreen() {
                 />
               ) : null}
               {isDraft ? null : <Text variant="small">{CONFIRMED_EDIT_NOTE}</Text>}
-              {photos.length ? (
-                <Button
-                  title={photos.length > 1 ? `Ver fotos da nota (${photos.length})` : 'Ver foto da nota'}
-                  icon="image-outline"
-                  variant="secondary"
-                  compact
-                  onPress={showImages}
-                />
-              ) : null}
             </Card>
 
             {alerts.size ? (
@@ -2031,7 +2010,6 @@ export default function ReceiptScreen() {
         />
       ) : null}
 
-      <ImageViewer urls={imageUrls} onClose={() => setImageUrls(null)} />
     </Screen>
   );
 }
@@ -2409,38 +2387,6 @@ function PackAnswer({
   );
 }
 
-/**
- * Fotos da nota; nota comprida vem em partes, uma embaixo da outra. No celular, a tela inteira; no computador, uma
- * caixa grande no meio da janela (SheetModal). Fecha pelo X e, no navegador, pelo Esc.
- */
-function ImageViewer({ urls, onClose }: { urls: string[] | null; onClose: () => void }) {
-  return (
-    <SheetModal visible={Boolean(urls?.length)} photo onClose={onClose}>
-      <Row style={styles.viewerHeader}>
-        <Text variant="heading" style={styles.flex}>
-          {urls && urls.length > 1 ? `Fotos da nota (${urls.length})` : 'Foto da nota'}
-        </Text>
-        <IconButton icon="close" label="Fechar" onPress={onClose} />
-      </Row>
-      {urls?.length === 1 ? (
-        <Image source={{ uri: urls[0] }} style={styles.flex} contentFit="contain" />
-      ) : (
-        <ScrollView contentContainerStyle={styles.photos}>
-          {urls?.map((url, index) => (
-            <Image
-              key={url}
-              source={{ uri: url }}
-              style={styles.photo}
-              contentFit="contain"
-              accessibilityLabel={`Parte ${index + 1} da nota`}
-            />
-          ))}
-        </ScrollView>
-      )}
-    </SheetModal>
-  );
-}
-
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   gap: { gap: space.md },
@@ -2451,7 +2397,4 @@ const styles = StyleSheet.create({
   storeRow: { flexDirection: 'row', alignItems: 'center', gap: space.md },
   totalRow: { flexDirection: 'row', alignItems: 'center' },
   weight: { width: 190 },
-  viewerHeader: { padding: space.lg },
-  photos: { gap: space.sm, paddingBottom: space.xl },
-  photo: { width: '100%', aspectRatio: 3 / 4 },
 });

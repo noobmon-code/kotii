@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { readdirSync, readFileSync } from 'fs';
+import { readFileSync } from 'fs';
 import path from 'path';
 
 import { MAX_RECEIPT_PHOTOS, PREVIOUS_MAX_RECEIPT_PHOTOS, TOO_MANY_PHOTOS, tooManyPhotosMessage } from '../receiptPhotos';
@@ -12,15 +12,24 @@ describe('quantas fotos por nota', () => {
     expect(MAX_RECEIPT_PHOTOS).toBe(6);
   });
 
-  it('as fotos a mais cabem no banco: a nota guarda a primeira em image_path e as outras em extra_image_paths', () => {
-    // O último limite que as migrações deram a extra_image_paths (o check da coluna).
-    const dir = path.resolve(__dirname, '../../../supabase/migrations');
-    const limits = readdirSync(dir)
-      .filter((file) => file.endsWith('.sql'))
-      .sort()
-      .flatMap((file) => [...readFileSync(path.join(dir, file), 'utf8').matchAll(/cardinality\(extra_image_paths\)\s*<=\s*(\d+)/g)].map((m) => Number(m[1])));
-    expect(limits.length).toBeGreaterThan(0);
-    expect(MAX_RECEIPT_PHOTOS - 1).toBeLessThanOrEqual(limits[limits.length - 1]);
+  it('a função apaga as fotos do bucket assim que as baixa, antes da cota e da IA (nenhuma nota guarda foto)', () => {
+    // Decisão do dono (2026-12-08): toda foto de nota sai logo depois da leitura, com CPF ou sem. A remoção fica
+    // logo depois do laço que baixa as fotos e antes de qualquer outra saída: a cota no fim, a falha da IA, a foto
+    // de produto do Escanear e a imagem que não é nota também não deixam foto no bucket.
+    const source = readFileSync(path.resolve(__dirname, '../../../supabase/functions/parse-receipt/index.ts'), 'utf8');
+    const removal = ".from('receipts').remove(imagePaths";
+    expect(source.split(removal)).toHaveLength(2);
+    const at = source.indexOf(removal);
+    const downloaded = source.indexOf('images.push(await toVisionImage(');
+    expect(downloaded).toBeGreaterThan(0);
+    expect(at).toBeGreaterThan(downloaded);
+    // Entre o laço e a remoção, só a saída do próprio laço (a foto grande demais, que o app apaga).
+    expect(source.slice(downloaded, at).split('return json(')).toHaveLength(2);
+    for (const later of ['if (classify)', 'takeAiQuota(db', 'extractStructured({', 'if (!extracted.is_receipt)']) {
+      expect(source.indexOf(later)).toBeGreaterThan(at);
+    }
+    // A nota nasce sem foto: a função não grava os caminhos.
+    expect(source).not.toMatch(/image_path:|extra_image_paths/);
   });
 
   it('a função de antes recusa mais de 4 fotos sem dizer por quê: o app diz quantas mandar', () => {

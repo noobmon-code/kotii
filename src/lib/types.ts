@@ -55,8 +55,12 @@ export interface Receipt {
   purchased_at: string;
   total: number | null;
   access_key: string | null;
+  /**
+   * Sempre vazio: nenhuma nota guarda foto (a parse-receipt as apaga logo depois de lê-las, e o gatilho
+   * receipts_forget_photos tira o caminho de qualquer gravação). A coluna fica pelos apps já instalados.
+   */
   image_path: string | null;
-  /** Outras partes de uma nota comprida, em ordem (a primeira é image_path). */
+  /** Sempre vazio, como image_path (eram as outras partes de uma nota comprida). */
   extra_image_paths: string[];
   source: 'ai' | 'manual' | 'qrcode';
   status: 'draft' | 'confirmed';

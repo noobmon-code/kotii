@@ -20,6 +20,7 @@ import type { FreezeKind } from '@/domain/freezer';
 import { MAX_RECEIPT_PHOTOS, tooManyPhotosMessage } from '@/domain/receiptPhotos';
 import type { ConfirmItem } from '@/domain/receiptReview';
 import { weighedLine } from '@/domain/receiptWeight';
+import { noteStoreName } from '@/domain/storeNameCpf';
 import { isDeadlock } from '@/lib/databaseErrors';
 import { supabase, unwrap } from '@/lib/supabase';
 import type { Receipt, ReceiptItem, Unit } from '@/lib/types';
@@ -29,7 +30,6 @@ import {
   functionErrorDetails,
   pickAllImages,
   removeImages,
-  signedImageUrl,
   uploadImages,
   type ScanSource,
 } from './images';
@@ -381,17 +381,22 @@ async function findUnnamedStore(name: string): Promise<{ id: string } | null> {
   }
 }
 
-/** Mercado pelo CNPJ (ou nome), criando se ainda não existe, como na leitura por foto. */
+/**
+ * Mercado pelo CNPJ (ou nome), criando se ainda não existe, como na leitura por foto. O nome sem o CPF que a razão
+ * social do MEI às vezes traz (domain/storeNameCpf): é assim que o banco o guarda, e o mercado sem CNPJ só é achado
+ * de novo pelo nome guardado. Só o CPF não é nome.
+ */
 async function findOrCreateStore(store: { name: string | null; cnpj: string | null; address: string | null }) {
-  if (!store.name && !store.cnpj) return null;
+  const name = noteStoreName(store.name);
+  if (!name && !store.cnpj) return null;
   const existing = store.cnpj
     ? (unwrap(await supabase.from('stores').select('id').eq('cnpj', store.cnpj).limit(1).maybeSingle()) as { id: string } | null)
-    : await findUnnamedStore(store.name!);
+    : await findUnnamedStore(name!);
   if (existing) return existing.id;
   const created = unwrap(
     await supabase
       .from('stores')
-      .insert({ name: store.name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
+      .insert({ name: name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
       .select('id')
       .single(),
   ) as { id: string };
@@ -433,7 +438,7 @@ export function useImportNfce() {
       if (dup) {
         // Rascunho do QR code sem itens é uma importação que parou no meio (o
         // app fechou entre gravar a nota e os itens): apaga e importa de novo.
-        // O de foto fica: tem a foto e pode ser completado à mão.
+        // O de foto fica: pode ser completado à mão.
         const unfinished = dup.source === 'qrcode' && dup.status === 'draft' && (dup.receipt_items[0]?.count ?? 0) === 0;
         if (!unfinished) return { receipt_id: dup.id, duplicate: true };
         unwrap(await supabase.from('receipts').delete().eq('id', dup.id));
@@ -725,9 +730,9 @@ export function useCorrectReceipt(receiptId: string) {
 export function useDeleteReceipt(receiptId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (imagePaths: string[]) => {
+    // A nota não guarda foto (a parse-receipt a apaga logo depois da leitura): só a linha sai.
+    mutationFn: async () => {
       unwrap(await supabase.from('receipts').delete().eq('id', receiptId));
-      if (imagePaths.length) await supabase.storage.from('receipts').remove(imagePaths);
     },
     onSuccess: () => {
       for (const key of CONFIRMED_ITEM_KEYS) {
@@ -961,8 +966,4 @@ export function useAddConfirmedReceiptItem(receiptId: string) {
     retryDelay: 0,
     onSuccess: () => invalidateCorrection(queryClient, receiptId),
   });
-}
-
-export function receiptImageUrl(path: string): Promise<string | null> {
-  return signedImageUrl('receipts', path);
 }

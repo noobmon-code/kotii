@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
-import { openExternal } from '../openLink';
+import { openDocument, openDocumentTab, openExternal } from '../openLink';
 
 jest.mock('expo-linking', () => ({ openURL: jest.fn() }));
+jest.mock('expo-web-browser', () => ({ openBrowserAsync: jest.fn() }));
 
 const openURL = jest.mocked(Linking.openURL);
 const webWindow = globalThis as unknown as { window: { open?: (...args: unknown[]) => unknown } };
@@ -12,6 +14,7 @@ const webWindow = globalThis as unknown as { window: { open?: (...args: unknown[
 afterEach(() => {
   jest.restoreAllMocks();
   openURL.mockReset();
+  jest.mocked(WebBrowser.openBrowserAsync).mockReset();
   delete webWindow.window.open;
 });
 
@@ -48,5 +51,69 @@ describe('abrir o WhatsApp ou o discador', () => {
     expect(await openExternal(url)).toBe(true);
     expect(open.mock.calls).toEqual([[url, '_blank', 'noopener,noreferrer']]);
     expect(openURL).not.toHaveBeenCalled();
+  });
+});
+
+describe('abrir o PDF de um exame', () => {
+  const url = 'https://projeto.supabase.co/storage/v1/object/sign/health/h1/123-abc.pdf?token=t';
+
+  it('no navegador, em outra aba, que mostra o PDF', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    const open = jest.fn();
+    webWindow.window.open = open;
+    expect(await openDocument(url)).toBe(true);
+    expect(open.mock.calls).toEqual([[url, '_blank', 'noopener,noreferrer']]);
+    expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled();
+  });
+
+  it('no navegador, a aba abre vazia no toque (sem noopener, para ver se foi bloqueada), sem o caminho de volta, e vai ao PDF', () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    const replace = jest.fn();
+    const close = jest.fn();
+    const opened = { opener: 'kotii' as unknown, location: { replace }, close };
+    const open = jest.fn(() => opened);
+    webWindow.window.open = open;
+    const tab = openDocumentTab()!;
+    expect(open.mock.calls).toEqual([['', '_blank']]);
+    expect(opened.opener).toBeNull();
+    expect(tab.show(url)).toBe(true);
+    expect(replace).toHaveBeenCalledWith(url);
+    tab.close();
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('a aba bloqueada pelo navegador é null; a que não deu para levar ao PDF é fechada; fora do navegador, nada abre', () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    webWindow.window.open = jest.fn(() => null);
+    expect(openDocumentTab()).toBeNull();
+    const close = jest.fn();
+    const opened = {
+      opener: null,
+      location: {
+        replace: () => {
+          throw new Error('bloqueado');
+        },
+      },
+      close,
+    };
+    webWindow.window.open = jest.fn(() => opened);
+    expect(openDocumentTab()!.show(url)).toBe(false);
+    expect(close).toHaveBeenCalled();
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    const open = jest.fn();
+    webWindow.window.open = open;
+    expect(openDocumentTab()).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('no aparelho, no navegador dentro do app; se ele falhar, pelo sistema', async () => {
+    jest.mocked(WebBrowser.openBrowserAsync).mockResolvedValueOnce({ type: 'dismiss' } as never);
+    expect(await openDocument(url)).toBe(true);
+    expect(jest.mocked(WebBrowser.openBrowserAsync).mock.calls).toEqual([[url]]);
+    expect(openURL).not.toHaveBeenCalled();
+    jest.mocked(WebBrowser.openBrowserAsync).mockRejectedValueOnce(new Error('no browser'));
+    openURL.mockResolvedValue(true);
+    expect(await openDocument(url)).toBe(true);
+    expect(openURL.mock.calls).toEqual([[url]]);
   });
 });

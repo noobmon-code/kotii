@@ -19,6 +19,11 @@ import {
   type ExamResult,
   type ResultFlag,
 } from '@/domain/health';
+import {
+  EXAM_FILES_LABEL,
+  EXAM_FILES_SHEET_MESSAGE,
+  EXAM_FILES_SHEET_TITLE,
+} from '@/domain/pdfFiles';
 import { FieldsModal, orNull } from '@/features/health/FieldsModal';
 import { openNewPerson, PersonChips } from '@/features/health/PersonChips';
 import { PhotoStrip } from '@/features/PhotoStrip';
@@ -75,15 +80,18 @@ function ExamForm({ exam, people, initialPersonId }: { exam?: Exam; people: Pers
   const [reading, setReading] = useState(false);
   const [editing, setEditing] = useState<{ index: number | null; flag: ResultFlag | null } | null>(null);
 
+  // Depois de enviar as fotos ou o PDF, oferece a leitura com IA de tudo o que o exame tem.
+  async function offerReading(next: string[] | null, title: string) {
+    if (!next) return;
+    const read = await askYesNo(title, 'Ler o documento com IA e preencher os campos?', 'Ler agora', 'Depois');
+    if (read) await readWithAI(next);
+  }
+
   const photos = usePhotoSheet({
-    title: 'Fotos do exame',
-    message: 'Pedido médico ou laudo, todas as páginas.',
-    onPhotos: async (uris) => {
-      const next = await files.add(uris);
-      if (!next) return;
-      const read = await askYesNo('Fotos adicionadas', 'Ler o documento com IA e preencher os campos?', 'Ler agora', 'Depois');
-      if (read) await readWithAI(next);
-    },
+    title: EXAM_FILES_SHEET_TITLE,
+    message: EXAM_FILES_SHEET_MESSAGE,
+    onPhotos: async (uris) => offerReading(await files.add(uris), 'Fotos adicionadas'),
+    onPdf: async (pdf) => offerReading(await files.addPdf(pdf), 'PDF adicionado'),
   });
 
   async function readWithAI(photoPaths = paths) {
@@ -182,10 +190,11 @@ function ExamForm({ exam, people, initialPersonId }: { exam?: Exam; people: Pers
       </View>
 
       <View style={styles.group}>
-        <Text variant="label">Fotos do pedido ou laudo</Text>
+        <Text variant="label">{EXAM_FILES_LABEL}</Text>
         <PhotoStrip
           bucket="health"
           paths={paths}
+          pdf
           busy={files.uploading}
           onAdd={paths.length < MAX_HEALTH_PHOTOS ? () => photos.open(MAX_HEALTH_PHOTOS - paths.length) : undefined}
           onRemove={files.remove}
@@ -243,7 +252,7 @@ function ExamForm({ exam, people, initialPersonId }: { exam?: Exam; people: Pers
           variant="danger"
           icon="trash-can-outline"
           onPress={() =>
-            confirmAction('Apagar exame', `Apagar ${exam.title} e as fotos?`, 'Apagar', () =>
+            confirmAction('Apagar exame', `Apagar ${exam.title} e os arquivos dele?`, 'Apagar', () =>
               remove.mutate(
                 { id: exam.id, file_paths: [...exam.file_paths, ...files.pending()] },
                 {

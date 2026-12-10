@@ -21,9 +21,10 @@ export interface ScanPhotos {
 }
 
 /**
- * Fotos -> envio -> a IA diz o que são. A nota lida guarda as fotos, como na leitura de sempre; produto,
- * prateleira ou nada, elas saem do armazenamento (a função também as apaga). O erro leva o código da função
- * (FunctionError): com o das fotos de produto no fim do mês, a tela mostra o aviso do limite.
+ * Fotos -> envio -> a IA diz o que são. A função apaga as fotos do armazenamento logo depois de baixá-las para a
+ * leitura, seja nota, produto, prateleira ou nada; a nota nasce sem foto. O app também apaga as de uma resposta
+ * que não é nota, ou de erro (a remoção da função pode ter falhado). O erro leva o código da função (FunctionError): com o das fotos de produto no fim do
+ * mês, a tela mostra o aviso do limite.
  */
 export async function scanPhotos(householdId: string | undefined, { uris, classify }: ScanPhotos): Promise<ScanReply> {
   if (!householdId) throw new Error('Família não carregada.');
@@ -32,8 +33,9 @@ export async function scanPhotos(householdId: string | undefined, { uris, classi
 
   const { data, error } = await supabase.functions.invoke<unknown>('parse-receipt', { body: { image_paths: paths, classify } });
   if (error || !data) {
-    // A função respondeu com erro: nada ficou dessas fotos. Em falha de rede o resultado é incerto (a nota pode
-    // ter sido salva) e as fotos ficam, como na leitura da nota.
+    // A função respondeu com erro: nada ficou dessas fotos, e o app as apaga também (a remoção da função pode ter
+    // falhado). Em falha de rede o resultado é incerto (a nota pode ter sido salva): o app não mexe, e o que tiver
+    // sobrado a função ou a varredura de hora em hora apaga.
     if (error instanceof FunctionsHttpError) await removeAll();
     const { message, code } = await functionErrorDetails(error, READ_FAILED);
     throw new FunctionError(message, code);

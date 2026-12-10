@@ -7,7 +7,6 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 
 import ReceiptScreen from '@/app/nota/[id]';
 import { fetchPantryNear } from '@/data/home';
-import { signedImageUrl } from '@/data/images';
 import { PayerChips } from '@/features/finance/PayerChips';
 import { FEATURES } from '@/lib/features';
 import { stopWaitingForReceipt, takeConfirmedReceipt, waitForReceipt } from '@/lib/finishPurchase';
@@ -28,7 +27,6 @@ import { PickerModal } from '@/ui/PickerModal';
 import { DESKTOP_PANEL_SIDE_WIDTH } from '@/domain/desktop';
 import { Actions } from '@/ui/desktop';
 import { Button, Card, CheckCircle, Chip, IconButton, ListRow, Screen, TextField } from '@/ui/primitives';
-import { SheetModal } from '@/ui/SheetModal';
 
 // A tela da nota de verdade, com as consultas e gravações de verdade de
 // src/data/receipts.ts e um "banco" em memória atrás do cliente do Supabase.
@@ -139,7 +137,7 @@ jest.mock('@/features/RenameStoreModal', () => {
   const { Text } = jest.requireActual<typeof import('react-native')>('react-native');
   return { RenameStoreModal: ({ store }: { store: { name: string } }) => createElement(Text, null, `Renomeando ${store.name}`) };
 });
-jest.mock('@/data/images', () => ({ signedImageUrl: jest.fn() }));
+jest.mock('@/data/images', () => ({}));
 jest.mock('@/data/home', () => ({ fetchPantryNear: jest.fn(async () => mockMarket.pantryNear) }));
 // O congelador (data/freezer): se o banco o tem é o teste que diz (a pergunta tem os testes dela, pantryFreezer.test);
 // congelar é o de verdade, pelo rpc do banco de mentira.
@@ -3447,6 +3445,24 @@ describe('nota sem nada a perguntar: a tela é a de sempre', () => {
     expect(chipLabels()).toEqual([]);
   });
 
+  it('a revisão não mostra foto (a leitura a apaga): nem quando a nota ainda aponta para uma, no banco de antes da migração', async () => {
+    seed(receipt({ image_path: 'h1/nota.jpg', extra_image_paths: ['h1/nota-2.jpg'] }), ...items());
+    await open();
+    expect(button('Ver foto')).toBeUndefined();
+    expect(page()).not.toContain('Foto');
+    expect(lines()).toEqual(DRAFT_AS_BEFORE);
+    await press(button('Confirmar nota'));
+    expectNoQuestion();
+    expect(mockDb.rpcs).toHaveLength(1);
+  });
+
+  it('confirmada: sem foto também', async () => {
+    seed(receipt({ status: 'confirmed', image_path: 'h1/nota.jpg' }), ...items());
+    await open();
+    expect(button('Ver foto')).toBeUndefined();
+    expect(lines()).toEqual(CONFIRMED_AS_BEFORE);
+  });
+
   it('confirmada e sem total: a linha convida a informar, como na revisão', async () => {
     seed(receipt({ status: 'confirmed', total: null }), ...items());
     await open();
@@ -4326,16 +4342,6 @@ describe('no computador (ui/desktop): a revisão em duas colunas', () => {
     expect(weightField()?.props.value).toBe('0,186');
   });
 
-  it('as fotos da nota abrem na caixa das fotos (SheetModal `photo`): no computador, uma caixa grande no meio da janela', async () => {
-    seed(receipt({ image_path: 'h1/nota.jpg' }), item('a', 'DETERGENTE YPE', 50));
-    jest.mocked(signedImageUrl).mockResolvedValueOnce('https://fotos/h1/nota.jpg');
-    await browser(1440);
-    await open();
-    await press(button('Ver foto da nota'));
-    const viewer = renderer!.root.findAllByType(SheetModal).find((entry) => entry.props.visible);
-    expect(viewer?.props.photo).toBe(true);
-    expect(said(viewer!)).toContain('Foto da nota');
-  });
 });
 
 describe('"Congelou?": a linha de carne ou peixe que vai para a despensa', () => {

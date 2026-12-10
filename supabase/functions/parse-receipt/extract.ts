@@ -5,6 +5,7 @@ import { cnpjFromAccessKey, isValidAccessKey, isValidCnpj } from '../_shared/fis
 import { sharedGtin } from '../_shared/gtin.ts';
 import type { ReadLine } from '../_shared/receiptRead.ts';
 import { storeCodeKey } from '../_shared/storeCode.ts';
+import { noteStoreName } from '../_shared/storeNameCpf.ts';
 
 export const UNITS = ['un', 'kg', 'g', 'l', 'ml'] as const;
 
@@ -94,9 +95,9 @@ export const SYSTEM = `Você lê notas fiscais de compra brasileiras (NFC-e, cup
 
 /**
  * Até 6 imagens por nota: a nota comprida, fotografada em partes, e os prints da página da Sefaz (o topo, a lista
- * de itens em até quatro telas e o rodapé). A primeira vai em receipts.image_path e as outras em
- * extra_image_paths, que o banco limita a 5: passar de 6 pede uma migração antes do deploy. O app tem o mesmo
- * limite (src/domain/receiptPhotos.ts; um teste do app confere este número e o do banco).
+ * de itens em até quatro telas e o rodapé). A nota não guarda as fotos (saem do bucket logo depois de baixadas
+ * para a leitura), então o limite é só o da leitura (MAX_TOTAL_IMAGE_BYTES). O app tem o mesmo limite
+ * (src/domain/receiptPhotos.ts; um teste do app confere este número).
  */
 export const MAX_PHOTOS = 6;
 
@@ -431,7 +432,9 @@ export function cleanReceipt(
   }
 
   return {
-    storeName: extracted.store_name?.trim() || null,
+    // Sem o CPF que a razão social do MEI às vezes traz (_shared/storeNameCpf.ts): nem a loja da casa nem a leitura
+    // do servidor o guardam. Só o CPF não é nome.
+    storeName: noteStoreName(extracted.store_name),
     cnpj,
     address: extracted.address?.trim() || null,
     purchasedAt,

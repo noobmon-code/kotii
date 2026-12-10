@@ -5,7 +5,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import type { StoreNameReview } from '@/domain/storeModeration';
+import { reviewFromServer, type StoreNameReview } from '@/domain/storeModeration';
 import { useAuth } from '@/lib/auth';
 import { errorMessage, supabase } from '@/lib/supabase';
 import { notify } from '@/ui/dialogs';
@@ -30,10 +30,14 @@ export function useIsModerator() {
   return useQuery({ queryKey: isModeratorQueryKey(userId), enabled: Boolean(userId), queryFn: fetchIsModerator });
 }
 
+/**
+ * Os CNPJs para a moderação. Abaixo de 5 casas o banco não diz quantas (null) nem manda os apelidos
+ * (20261210003145_store_review_small_counts.sql); reviewFromServer aplica a regra de novo, para o banco de antes.
+ */
 export async function fetchStoreNamesForReview(): Promise<StoreNameReview[]> {
   const { data, error } = await supabase.rpc('store_names_for_review');
   if (error) throw error;
-  return ((data ?? []) as StoreNameReview[]).map((row) => ({ ...row, nicknames: row.nicknames ?? [], company_names: row.company_names ?? [] }));
+  return ((data ?? []) as StoreNameReview[]).map(reviewFromServer);
 }
 
 export function useStoreNamesForReview(enabled: boolean) {

@@ -22,6 +22,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { isValidAccessKey, isValidCnpj } from './fiscalIds.ts';
 import { sharedGtin } from './gtin.ts';
 import { sharedPackageSize } from './packageSize.ts';
+import { noteStoreName } from './storeNameCpf.ts';
 
 export interface ReadLine {
   /** Descrição como impressa, sem espaços nas pontas nem repetidos. */
@@ -117,7 +118,9 @@ export function receiptRead(input: {
   purchasedOn: string | null;
   lines: ReadLineInput[];
 }): ReceiptRead {
-  const name = input.storeName?.trim().replace(/\s+/g, ' ').slice(0, 300) || null;
+  // Sem o CPF que a razão social do MEI às vezes traz (storeNameCpf.ts); o banco tira de novo o que escapar. O corte
+  // em 300 vem depois da limpeza: antes, ele podia partir o CPF no fim de um nome comprido, e o pedaço ficava.
+  const name = noteStoreName(input.storeName?.replace(/\s+/g, ' '))?.slice(0, 300).trim() || null;
   return {
     household_id: input.householdId,
     source: input.source,

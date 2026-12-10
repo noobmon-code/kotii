@@ -6,8 +6,10 @@ import { radius, space, useColors } from '@/ui/theme';
 
 /**
  * Uma linha com barra de proporção do painel (as funções, os usos da IA, os aparelhos), como as do uso da IA em
- * Configurações: o nome à esquerda, o número à direita, a barra e, embaixo, o detalhe. O leitor de tela lê a linha
- * inteira numa frase só (`accessibilityLabel`, pronta em domain/appDashboard).
+ * Configurações: o nome à esquerda, o número à direita, a barra e, embaixo, o detalhe. Uma linha cujo número veio
+ * escondido (`withheld`, de menos de 5 casas ou pessoas) tem a trilha vazada e tracejada, sem barra: o comprimento
+ * diria o número. O leitor de tela lê a linha inteira numa frase só (`accessibilityLabel`, pronta em
+ * domain/appDashboard).
  */
 export function MeterRow({ row }: { row: DashboardMeterRow }) {
   const c = useColors();
@@ -21,8 +23,12 @@ export function MeterRow({ row }: { row: DashboardMeterRow }) {
           {row.value}
         </Text>
       </View>
-      <View style={[styles.track, { backgroundColor: c.surfaceAlt }]}>
-        {row.ratio > 0 ? (
+      <View
+        style={[
+          styles.track,
+          row.withheld ? [styles.withheld, { borderColor: c.textMuted }] : { backgroundColor: c.surfaceAlt },
+        ]}>
+        {!row.withheld && row.ratio > 0 ? (
           <View style={[styles.bar, { width: `${Math.min(1, row.ratio) * 100}%`, backgroundColor: c.primary }]} />
         ) : null}
       </View>
@@ -39,4 +45,5 @@ const styles = StyleSheet.create({
   value: { flexShrink: 1, textAlign: 'right' },
   track: { height: 8, borderRadius: radius.pill, overflow: 'hidden' },
   bar: { height: 8, borderRadius: radius.pill },
+  withheld: { borderWidth: 1, borderStyle: 'dashed' },
 });

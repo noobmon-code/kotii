@@ -29,6 +29,11 @@
 // Essa primeira leitura conta na cota das fotos de produto ('product'), e a contagem só volta quando a nota que
 // ela achou conta na cota das fotos: assim nenhuma chamada à IA sai de graça. Com a cota de produto no fim, o
 // 'any' pula a classificação e lê como nota. Com `access_key` o pedido é sempre de nota, e `classify` não vale.
+//
+// As fotos não ficam (decisão do dono, 2026-12-08): baixadas para a leitura, saem do bucket na hora, com CPF ou
+// sem, e a nota nasce sem foto. O banco tira de qualquer nota a referência a foto (receipts_forget_photos), e a
+// varredura de hora em hora (leave-household, modo drain) apaga o arquivo que sobrou: o da remoção daqui que
+// falhou, o da leitura que parou antes de baixar as fotos.
 // Secrets: ANTHROPIC_API_KEY ou OPENROUTER_API_KEY (uma das duas);
 // RECEIPT_MODEL e RECEIPT_PROVIDER ("anthropic" | "openrouter") opcionais.
 // Com a chave da OpenRouter, ela é usada (padrão: DeepSeek V4.1 Flash).
@@ -40,6 +45,7 @@ import { publishableKey, secretKey } from '../_shared/apiKeys.ts';
 import { ExtractionError, extractStructured, mediaTypeOf, toVisionImage, visionConfig } from '../_shared/vision.ts';
 import { ALLOWED_HEADERS, callerHeaders } from '../_shared/caller.ts';
 import { forgetReceiptRead, insertWithRead, receiptRead, saoPauloDay, saveReceiptRead } from '../_shared/receiptRead.ts';
+import { noteStoreName } from '../_shared/storeNameCpf.ts';
 import {
   duplicateBeforeRead,
   existingOnConflict,
@@ -97,7 +103,10 @@ async function findOrCreateStore(
   db: SupabaseClient,
   store: { name: string | null; cnpj: string | null; address: string | null },
 ): Promise<string | null> {
-  if (!store.name && !store.cnpj) return null;
+  // O nome como o banco o guarda, sem o CPF do MEI (_shared/storeNameCpf.ts): a loja sem CNPJ só é achada de novo
+  // pelo nome guardado.
+  const name = noteStoreName(store.name);
+  if (!name && !store.cnpj) return null;
 
   // Sem CNPJ, pelo nome, comparado aqui: num ILIKE, "%", "_" e "*" no nome
   // que a IA leu seriam curingas e casariam com qualquer loja da casa.
@@ -118,7 +127,7 @@ async function findOrCreateStore(
       }
       if (result.error) throw result.error;
       const unnamed = (result.data ?? []) as unknown as { id: string; name: string; printed_name?: string | null }[];
-      const existing = storeWithName(unnamed, store.name!);
+      const existing = storeWithName(unnamed, name!);
       if (existing) return existing.id;
       if (unnamed.length < STORE_PAGE) break;
     }
@@ -126,7 +135,7 @@ async function findOrCreateStore(
 
   const { data, error } = await db
     .from('stores')
-    .insert({ name: store.name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
+    .insert({ name: name ?? `CNPJ ${store.cnpj}`, cnpj: store.cnpj, address: store.address })
     .select('id')
     .single();
   if (error) throw error;
@@ -201,6 +210,13 @@ Deno.serve(async (req) => {
     }
   }
 
+  // As fotos já estão na memória: saem do bucket agora, antes da IA, e valem para todo caminho daqui em diante (a
+  // nota lida, a imagem que não é nota, os produtos do Escanear, a cota no fim, a falha da IA: a pessoa manda as
+  // fotos de novo, e o app as envia de novo). Nem a falha que o Storage joga, em vez de devolver, derruba a
+  // leitura; ela fica só no log, com a contagem e sem caminho, e a varredura de hora em hora apaga o arquivo.
+  const removed = await db.storage.from('receipts').remove(imagePaths as string[]).catch((error: unknown) => ({ error }));
+  if (removed.error) console.warn(`parse-receipt: ${imagePaths.length} photos not removed after the download`);
+
   // O "Escanear" não sabe o que fotografou: a IA diz primeiro o que é. Conta na cota das fotos de produto, e essa
   // contagem só volta mais abaixo, quando a nota achada conta na cota das fotos.
   let productTicket: AiTicket | null = null;
@@ -236,9 +252,7 @@ Deno.serve(async (req) => {
       throw err;
     }
     if (afterClassification(classify, photo.kind) === 'answer') {
-      // Produtos, ou nada: as fotos não ficam guardadas (o app também as apaga; falha aqui só fica no log).
-      const { error: removeError } = await db.storage.from('receipts').remove(imagePaths as string[]);
-      if (removeError) console.warn('parse-receipt: photos not removed after the product read');
+      // Produtos, ou nada: nada é gravado (as fotos já saíram do bucket).
       return json({ kind: photo.kind, products: photo.products });
     }
   }
@@ -289,6 +303,7 @@ Deno.serve(async (req) => {
     if (err instanceof ExtractionError) return json({ error: err.message }, err.status);
     throw err;
   }
+
   if (!extracted.is_receipt) {
     if (productQuotaOver) return json({ error: `${productQuotaOver} Esta foto foi lida como nota, e não parece ser uma.`, code: PRODUCT_QUOTA }, 422);
     return json({ error: 'A imagem não parece ser uma nota fiscal de compra.' }, 422);
@@ -365,8 +380,6 @@ Deno.serve(async (req) => {
             purchased_at: receipt.purchasedAt ?? fallbackPurchasedAt(accessKey),
             total: receipt.total,
             access_key: accessKey,
-            image_path: imagePaths[0],
-            extra_image_paths: imagePaths.slice(1),
             source: 'ai',
             status: 'draft',
           })

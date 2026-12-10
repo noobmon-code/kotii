@@ -1,5 +1,6 @@
 // Leitura de imagens com IA devolvendo dados estruturados (schema zod), via
-// Anthropic ou OpenRouter. Usado pela leitura de notas e de documentos de saúde.
+// Anthropic ou OpenRouter. Usado pela leitura de notas e de documentos de saúde
+// (que também lê o laudo de um exame em PDF).
 //
 // Secrets: ANTHROPIC_API_KEY ou OPENROUTER_API_KEY (uma das duas);
 // <PREFIXO>_PROVIDER ("anthropic" | "openrouter") e <PREFIXO>_MODEL opcionais.
@@ -13,10 +14,12 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 
 export type ImageMediaType = 'image/jpeg' | 'image/png' | 'image/webp';
+export const PDF_MEDIA_TYPE = 'application/pdf';
 
+/** Uma página para a IA ler: uma foto ou, só nos documentos de saúde, um PDF inteiro. */
 export interface VisionImage {
   base64: string;
-  mediaType: ImageMediaType;
+  mediaType: ImageMediaType | typeof PDF_MEDIA_TYPE;
 }
 
 export class ExtractionError extends Error {
@@ -88,6 +91,72 @@ export async function toVisionImage(blob: Blob, mediaType: ImageMediaType): Prom
   return { base64: Buffer.from(await blob.arrayBuffer()).toString('base64'), mediaType };
 }
 
+// O PDF vai como veio (o app não o reduz): o limite do bucket "health"
+// (migração 20261210003156_health_pdf.sql) e o MAX_PDF_BYTES de
+// src/domain/pdfFiles.ts, que um teste do app compara com este.
+export const MAX_PDF_BYTES = 10 * 1024 * 1024;
+// O cabeçalho "%PDF-" pode vir depois de um pouco de lixo (até 1024 bytes), como os leitores aceitam.
+const PDF_HEADER_WINDOW = 1024;
+const PDF_HEADER = [0x25, 0x50, 0x44, 0x46, 0x2d];
+
+/** O arquivo guardado é um PDF, pelo nome que o app dá a ele (<casa>/<arquivo>.pdf). */
+export function isPdfPath(path: string): boolean {
+  return /\.pdf$/i.test(path);
+}
+
+/** Os primeiros bytes têm o cabeçalho de um PDF. */
+export function looksLikePdf(head: Uint8Array): boolean {
+  const end = Math.min(head.length, PDF_HEADER_WINDOW) - PDF_HEADER.length;
+  for (let start = 0; start <= end; start++) {
+    if (PDF_HEADER.every((byte, i) => head[start + i] === byte)) return true;
+  }
+  return false;
+}
+
+/**
+ * O PDF tem a entrada /Encrypt (no trailer, ou no dicionário do xref em stream, que nunca é comprimido): está
+ * protegido por senha ou por trava. Os provedores de IA não leem esse PDF; o laboratório costuma mandar o laudo
+ * assim (com os dígitos do CPF como senha).
+ */
+export function pdfIsEncrypted(bytes: Uint8Array): boolean {
+  return /\/Encrypt(?=[\s<[/(])/.test(new TextDecoder('latin1').decode(bytes));
+}
+
+export const PDF_LOCKED =
+  'Este PDF tem senha, e a leitura com IA não abre PDF com senha. Mande fotos das páginas, ou o PDF sem senha.';
+
+/** O PDF de um exame para a IA: recusa o que passa do limite, o que não é PDF (o nome .pdf não garante) e o que tem senha. */
+export async function toVisionPdf(blob: Blob): Promise<VisionImage> {
+  if (blob.size > MAX_PDF_BYTES) throw new ExtractionError('PDF grande demais.', 413);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (!looksLikePdf(bytes.subarray(0, PDF_HEADER_WINDOW))) {
+    throw new ExtractionError('O arquivo não é um PDF.', 400);
+  }
+  // Antes da cota e da IA: a leitura falharia do mesmo jeito a cada tentativa, com uma mensagem que não diz por quê.
+  if (pdfIsEncrypted(bytes)) throw new ExtractionError(PDF_LOCKED, 422);
+  return { base64: Buffer.from(bytes).toString('base64'), mediaType: PDF_MEDIA_TYPE };
+}
+
+/** O bloco de uma página na mensagem à Anthropic: imagem, ou documento para o PDF. */
+function anthropicBlock(image: VisionImage) {
+  return image.mediaType === PDF_MEDIA_TYPE
+    ? ({ type: 'document', source: { type: 'base64', media_type: PDF_MEDIA_TYPE, data: image.base64 } } as const)
+    : ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.base64 } } as const);
+}
+
+/**
+ * A parte de uma página na mensagem à OpenRouter: imagem, ou arquivo para o PDF. Um modelo que não lê PDF
+ * recebe o texto que o leitor de PDF da OpenRouter tira dele (o padrão dela, sem plugin escolhido aqui).
+ */
+function openRouterPart(image: VisionImage, index: number) {
+  return image.mediaType === PDF_MEDIA_TYPE
+    ? {
+        type: 'file',
+        file: { filename: `documento-${index + 1}.pdf`, file_data: `data:${PDF_MEDIA_TYPE};base64,${image.base64}` },
+      }
+    : { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.base64}` } };
+}
+
 /** JSON da resposta, tolerando cercas ```json e texto em volta do objeto. */
 export function parseModelJson(content: string): unknown {
   const text = content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -145,13 +214,7 @@ async function extractWithAnthropic<S extends z.ZodType>(input: ExtractInput<S>)
       messages: [
         {
           role: 'user',
-          content: [
-            ...input.images.map((image) => ({
-              type: 'image' as const,
-              source: { type: 'base64' as const, media_type: image.mediaType, data: image.base64 },
-            })),
-            { type: 'text', text: input.prompt },
-          ],
+          content: [...input.images.map(anthropicBlock), { type: 'text', text: input.prompt }],
         },
       ],
     });
@@ -186,7 +249,11 @@ function messageText(content: unknown): string {
   return '';
 }
 
-function openRouterError(status: number, config: VisionConfig, subject: string): ExtractionError {
+// PDF só pelo leitor do próprio modelo: sem esta escolha, a OpenRouter
+// passaria o PDF de um modelo que não lê PDF pelo OCR de um terceiro.
+export const OPENROUTER_PDF_PLUGINS = [{ id: 'file-parser', pdf: { engine: 'native' } }];
+
+function openRouterError(status: number, config: VisionConfig, subject: string, pdf: boolean): ExtractionError {
   switch (status) {
     case 401:
       return new ExtractionError('Chave da OpenRouter inválida. Confira OPENROUTER_API_KEY no Supabase.', 502);
@@ -197,6 +264,12 @@ function openRouterError(status: number, config: VisionConfig, subject: string):
     case 400:
     case 404:
     case 413:
+      if (pdf) {
+        return new ExtractionError(
+          `O modelo "${config.model}" não leu o PDF. Confira ${config.modelEnv} (precisa ler PDF), ou mande fotos das páginas.`,
+          502,
+        );
+      }
       return new ExtractionError(
         `O modelo "${config.model}" recusou o pedido. Confira ${config.modelEnv} (precisa aceitar imagem).`,
         502,
@@ -213,6 +286,7 @@ async function extractWithOpenRouter<S extends z.ZodType>(input: ExtractInput<S>
   const { $schema: _dialect, ...responseSchema } = z.toJSONSchema(input.schema) as Record<string, unknown>;
   // Instruções vão na mensagem do usuário: modelos como o Gemma recusam
   // mensagem de sistema em alguns provedores da OpenRouter.
+  const pdf = input.images.some((image) => image.mediaType === PDF_MEDIA_TYPE);
   const prompt = `${input.system}\n\n${input.prompt}\n\nResponda somente com um objeto JSON válido neste schema:\n${JSON.stringify(responseSchema)}`;
 
   let response: Response;
@@ -231,13 +305,7 @@ async function extractWithOpenRouter<S extends z.ZodType>(input: ExtractInput<S>
         messages: [
           {
             role: 'user',
-            content: [
-              ...input.images.map((image) => ({
-                type: 'image_url',
-                image_url: { url: `data:${image.mediaType};base64,${image.base64}` },
-              })),
-              { type: 'text', text: prompt },
-            ],
+            content: [...input.images.map(openRouterPart), { type: 'text', text: prompt }],
           },
         ],
         // Modelos que suportam saída estruturada seguem o schema; os demais
@@ -246,6 +314,7 @@ async function extractWithOpenRouter<S extends z.ZodType>(input: ExtractInput<S>
           type: 'json_schema',
           json_schema: { name: input.schemaName, strict: true, schema: responseSchema },
         },
+        ...(pdf ? { plugins: OPENROUTER_PDF_PLUGINS } : {}),
       }),
       signal: AbortSignal.timeout(120_000),
     });
@@ -259,7 +328,7 @@ async function extractWithOpenRouter<S extends z.ZodType>(input: ExtractInput<S>
   if (!response.ok || body?.error) {
     const status = Number(body?.error?.code) || response.status;
     console.error('openrouter error', status, body?.error?.message);
-    throw openRouterError(status, input.config, input.subject);
+    throw openRouterError(status, input.config, input.subject, pdf);
   }
 
   const choice = body?.choices?.[0];

@@ -240,18 +240,11 @@ begin
   exception when unique_violation then null;
   end;
 
-  begin
-    insert into public.receipts (store_id, image_path) values (s_bom, '00000000-0000-0000-0000-000000000000/nota.jpg');
-    raise exception 'FAIL: receipt photo in another household folder';
-  exception when check_violation then null;
-  end;
-  begin
-    insert into public.receipts (store_id, extra_image_paths) values (s_bom, array[current_setting('test.hh_a') || '/']);
-    raise exception 'FAIL: receipt photo without a file name';
-  exception when check_violation then null;
-  end;
+  -- A nota não guarda foto (receipts_forget_photos, no bloco "fotos das notas", que testa também os checks dos
+  -- caminhos com o gatilho fora): o caminho que chega sai antes dos checks, de qualquer pasta.
   insert into public.receipts (store_id, image_path, extra_image_paths)
-    values (s_bom, current_setting('test.hh_a') || '/nota-1.jpg', array[current_setting('test.hh_a') || '/nota-2.jpg']) returning id into r2;
+    values (s_bom, '00000000-0000-0000-0000-000000000000/nota.jpg', array[current_setting('test.hh_a') || '/']) returning id into r2;
+  assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = r2), 'a receipt keeps no photo';
   delete from public.receipts where id = r2;
 
   -- Rascunho não entra no comparativo de preços.
@@ -1485,7 +1478,13 @@ reset role;
 do $$
 begin
   assert (select file_size_limit from storage.buckets where id = 'documents') = 5 * 1024 * 1024, 'buckets have a size limit';
-  assert (select allowed_mime_types from storage.buckets where id = 'health') = array['image/jpeg', 'image/png', 'image/webp'], 'buckets only take photos';
+  assert (select allowed_mime_types from storage.buckets where id = 'documents') = array['image/jpeg', 'image/png', 'image/webp'], 'buckets only take photos';
+  assert (select allowed_mime_types from storage.buckets where id = 'receipts') = array['image/jpeg', 'image/png', 'image/webp'], 'receipts only take photos';
+  -- O exame aceita o laudo em PDF (20261210003156_health_pdf.sql), com até 10 MB.
+  assert (select allowed_mime_types from storage.buckets where id = 'health')
+    = array['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], 'health files take photos and PDF';
+  assert (select file_size_limit from storage.buckets where id = 'health') = 10 * 1024 * 1024, 'health files take up to 10 MB';
+  assert (select file_size_limit from storage.buckets where id = 'receipts') = 5 * 1024 * 1024, 'receipts keep 5 MB';
 end $$;
 set role authenticated;
 
@@ -2452,24 +2451,6 @@ begin
   assert (select used from public.ai_usage_summary() where kind = 'menu') = 0, 'C has its own quota';
 end $$;
 
-\echo '• nota em várias fotos'
-select set_config('request.jwt.claim.sub', :'user_a', false) \gset
-do $$
-declare
-  r uuid;
-  hid text := public.current_household_id()::text;
-begin
-  insert into public.receipts (image_path, extra_image_paths)
-    values (hid || '/1.jpg', array[hid || '/2.jpg', hid || '/3.jpg']) returning id into r;
-  assert (select cardinality(extra_image_paths) from public.receipts where id = r) = 2, 'extra photos are kept in order';
-  begin
-    update public.receipts set extra_image_paths = array(select hid || '/' || n || '.jpg' from generate_series(1, 6) n) where id = r;
-    raise exception 'FAIL: too many photos';
-  exception when check_violation then null;
-  end;
-  delete from public.receipts where id = r;
-end $$;
-
 \echo '• tarefas com pontos para as crianças'
 select set_config('request.jwt.claim.sub', :'user_a', false) \gset
 do $$
@@ -3307,6 +3288,201 @@ begin
   end;
 end $$;
 reset role;
+
+-- ---------------------------------------------------------------------------
+\echo '• fotos das notas: nenhuma nota guarda foto, e a varredura apaga as que sobraram no bucket'
+-- 20261210002115_receipt_photos_forgotten.sql. Numa transação desfeita no fim: a casa, as notas, os arquivos, os
+-- segredos do Vault e a migração aplicada de novo não ficam para os blocos seguintes. O resto deste arquivo
+-- confirma notas (com a leitura do servidor, que compartilha preço) com este gatilho no lugar: confirm_receipt e
+-- receipts_share_prices seguem valendo com ele.
+\set user_fotos '00000000-0000-0000-0000-0000000009f1'
+begin;
+insert into auth.users (id) values (:'user_fotos');
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_fotos', false) \gset
+select (public.create_household('Casa das Fotos', 'Fátima')).id as hh_fotos \gset
+select set_config('test.hh_fotos', :'hh_fotos', false) \gset
+
+-- O gatilho, pelo app (com a RLS): nenhuma nota guarda foto, rascunho ou confirmada, no insert e no update.
+do $$
+declare
+  hid text := public.current_household_id()::text;
+  draft uuid;
+  born uuid;
+begin
+  -- A parse-receipt de antes ainda grava os caminhos no rascunho: eles saem, e o resto fica.
+  insert into public.receipts (image_path, extra_image_paths, total)
+    values (hid || '/1.jpg', array[hid || '/2.jpg', hid || '/3.jpg'], 10) returning id into draft;
+  assert (select status = 'draft' and image_path is null and extra_image_paths = '{}' and total = 10
+            from public.receipts where id = draft),
+    'a draft is born without photos, and keeps the rest';
+  update public.receipts set image_path = hid || '/1.jpg', extra_image_paths = array[hid || '/2.jpg'], total = 12 where id = draft;
+  assert (select image_path is null and extra_image_paths = '{}' and total = 12 from public.receipts where id = draft),
+    'no update puts a photo on a draft, and the other changes of the same update save';
+  perform public.confirm_receipt(draft, '[]');
+  assert (select status = 'confirmed' and image_path is null and extra_image_paths = '{}' and total = 12
+            from public.receipts where id = draft),
+    'confirming still works';
+  update public.receipts set image_path = hid || '/1.jpg', extra_image_paths = array[hid || '/2.jpg'] where id = draft;
+  assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = draft),
+    'no photo goes to a confirmed receipt';
+  insert into public.receipts (image_path, extra_image_paths, status)
+    values (hid || '/4.jpg', array[hid || '/5.jpg'], 'confirmed') returning id into born;
+  assert (select image_path is null and extra_image_paths = '{}' from public.receipts where id = born),
+    'nor is a receipt born confirmed with a photo';
+  update public.receipts set total = 7 where id = born;
+  assert (select total from public.receipts where id = born) = 7, 'other changes of a receipt still save';
+  -- Só a foto extra, sem a primeira (nenhum app grava assim, mas a regra é da linha): também sai.
+  insert into public.receipts (extra_image_paths) values (array[hid || '/6.jpg']) returning id into born;
+  assert (select extra_image_paths = '{}' from public.receipts where id = born), 'an extra photo alone also goes';
+  begin
+    perform public.receipt_photos_to_forget(1);
+    raise exception 'FAIL: the app listed the photos to forget';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+
+do $$
+declare
+  r text;
+begin
+  assert not has_function_privilege('anon', 'public.receipt_photos_to_forget(integer)', 'execute'), 'anon cannot list photos to forget';
+  assert not has_function_privilege('authenticated', 'public.receipt_photos_to_forget(integer)', 'execute'),
+    'the app cannot list photos to forget';
+  assert has_function_privilege('service_role', 'public.receipt_photos_to_forget(integer)', 'execute'),
+    'leave-household (service role) lists them';
+  assert (select prosecdef and proconfig = array['search_path=""'] from pg_proc
+           where oid = 'public.receipt_photos_to_forget(integer)'::regprocedure),
+    'receipt_photos_to_forget is security definer with an empty search_path';
+  assert (select not prosecdef and proconfig = array['search_path=""'] from pg_proc
+           where oid = 'public.receipts_forget_photos()'::regprocedure),
+    'the trigger function runs as the writer, with an empty search_path';
+  foreach r in array array['anon', 'authenticated'] loop
+    assert not has_function_privilege(r, 'public.receipts_forget_photos()', 'execute'), r || ' cannot call the trigger function';
+    assert not has_function_privilege(r, 'public.request_household_file_cleanup()', 'execute'), r || ' cannot trigger the cleanup job';
+  end loop;
+end $$;
+
+-- A varredura: as fotos do bucket "receipts" com mais de uma hora, das mais antigas para as mais novas.
+do $$
+declare
+  hid text := current_setting('test.hh_fotos');
+  calls bigint;
+begin
+  insert into storage.objects (bucket_id, name, created_at) values
+    ('receipts', hid || '/velha.jpg', now() - interval '3 hours'),
+    ('receipts', hid || '/rascunho-de-antes.jpg', now() - interval '150 minutes'),
+    ('receipts', hid || '/remocao-falhou.jpg', now() - interval '61 minutes'),
+    ('receipts', hid || '/na-hora.jpg', now() - interval '1 hour'),
+    ('receipts', hid || '/agora.jpg', now()),
+    ('health', hid || '/exame.jpg', now() - interval '3 hours'),
+    ('documents', hid || '/velha.jpg', now() - interval '3 hours');
+  assert array(select public.receipt_photos_to_forget()) =
+    array[hid || '/velha.jpg', hid || '/rascunho-de-antes.jpg', hid || '/remocao-falhou.jpg'],
+    'the receipt photos older than an hour, oldest first: ' || array_to_string(array(select public.receipt_photos_to_forget()), ', ');
+  assert array(select public.receipt_photos_to_forget(1)) = array[hid || '/velha.jpg'], 'at most p_limit';
+  assert array(select public.receipt_photos_to_forget(1000)) = array(select public.receipt_photos_to_forget()), 'up to 1000';
+  begin
+    perform public.receipt_photos_to_forget(0);
+    raise exception 'FAIL: listed zero photos';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.receipt_photos_to_forget(1001);
+    raise exception 'FAIL: listed more than 1000 photos';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.receipt_photos_to_forget(null);
+    raise exception 'FAIL: listed photos without a limit';
+  exception when invalid_parameter_value then null;
+  end;
+
+  -- O agendamento: com foto esquecida, chama a leave-household mesmo sem casa na fila.
+  assert not exists (select 1 from public.household_file_cleanup), 'no household queued';
+  calls := (select count(*) from net.requests);
+  perform public.request_household_file_cleanup();
+  assert (select count(*) from net.requests) = calls + 1, 'a forgotten photo calls the cleanup';
+  assert (select url from net.requests order by id desc limit 1) = 'https://projeto.supabase.co/functions/v1/leave-household',
+    'calls leave-household';
+  assert (select body from net.requests order by id desc limit 1) = '{"drain": true}'::jsonb, 'in drain mode';
+  assert (select headers ->> 'x-cleanup-secret' from net.requests order by id desc limit 1) = 'segredo-limpeza',
+    'with the cleanup secret';
+  delete from vault.decrypted_secrets;
+  begin
+    perform public.request_household_file_cleanup();
+    raise exception 'FAIL: cleanup job ran without the Vault secrets';
+  exception when raise_exception then
+    assert sqlerrm like 'Faltam os segredos project_url e cleanup_cron_secret%(ver README, "Limpeza das fotos")',
+      'the job names the missing secrets and the README section: ' || sqlerrm;
+  end;
+  -- Sem casa na fila e sem foto esquecida (a de agora, a de uma hora exata e a de outro bucket não contam), nada é
+  -- chamado, nem com os segredos faltando: como antes.
+  delete from storage.objects where bucket_id = 'receipts' and name like hid || '/%' and created_at < now() - interval '1 hour';
+  calls := (select count(*) from net.requests);
+  assert public.request_household_file_cleanup() is null, 'nothing to clean: nothing to call';
+  assert (select count(*) from net.requests) = calls, 'and no request';
+end $$;
+
+-- Sem o gatilho, os checks dos caminhos seguem valendo (a pasta da casa, o nome do arquivo, no máximo 5 extras),
+-- e a migração aplicada de novo sobre as notas de antes dela, com foto: todas perdem as referências, os
+-- rascunhos também.
+drop trigger receipts_forget_photos on public.receipts;
+drop function public.receipts_forget_photos();
+drop function public.receipt_photos_to_forget(integer);
+do $$
+declare
+  hid text := current_setting('test.hh_fotos');
+begin
+  begin
+    insert into public.receipts (household_id, image_path) values (hid::uuid, '00000000-0000-0000-0000-000000000000/nota.jpg');
+    raise exception 'FAIL: receipt photo in another household folder';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.receipts (household_id, extra_image_paths) values (hid::uuid, array[hid || '/']);
+    raise exception 'FAIL: receipt photo without a file name';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.receipts (household_id, image_path, extra_image_paths)
+      values (hid::uuid, hid || '/1.jpg', array(select hid || '/' || n || '.jpg' from generate_series(2, 7) n));
+    raise exception 'FAIL: too many photos';
+  exception when check_violation then null;
+  end;
+  insert into public.receipts (household_id, image_path, extra_image_paths, status) values
+    (hid::uuid, hid || '/antiga-1.jpg', array[hid || '/antiga-2.jpg'], 'confirmed'),
+    (hid::uuid, null, array[hid || '/so-extra.jpg'], 'confirmed'),
+    (hid::uuid, hid || '/em-revisao.jpg', array[hid || '/em-revisao-2.jpg'], 'draft');
+  assert (select count(*) from public.receipts where household_id = hid::uuid
+           and (image_path is not null or cardinality(extra_image_paths) > 0)) = 3,
+    'before the migration, receipts kept their photos';
+  perform set_config('test.fotos_shared_before', (select count(*) from public.shared_prices)::text, true);
+  perform set_config('test.fotos_drafts_before', (select count(*) from public.receipts where status = 'draft')::text, true);
+end $$;
+\ir ../../supabase/migrations/20261210002115_receipt_photos_forgotten.sql
+do $$
+begin
+  assert not exists (select 1 from public.receipts where image_path is not null or cardinality(extra_image_paths) > 0),
+    'the migration forgets the photos of every receipt, the drafts under review included';
+  assert (select count(*) from public.receipts where status = 'draft') = current_setting('test.fotos_drafts_before')::bigint,
+    'and keeps the drafts themselves';
+  assert (select count(*) from public.shared_prices) = current_setting('test.fotos_shared_before')::bigint,
+    'forgetting the photos shares nothing (the status did not change)';
+  assert has_function_privilege('service_role', 'public.receipt_photos_to_forget(integer)', 'execute')
+    and not has_function_privilege('authenticated', 'public.receipt_photos_to_forget(integer)', 'execute')
+    and not has_function_privilege('anon', 'public.receipt_photos_to_forget(integer)', 'execute'),
+    'privileges written by the migration';
+end $$;
+rollback;
+
+do $$
+begin
+  assert not exists (select 1 from auth.users where id = '00000000-0000-0000-0000-0000000009f1'), 'the rollback left no test account';
+  assert to_regprocedure('public.receipt_photos_to_forget(integer)') is not null, 'and the function is still there';
+  assert exists (select 1 from vault.decrypted_secrets where name = 'cleanup_cron_secret'), 'and the Vault secrets are back';
+end $$;
 
 set client_min_messages = warning;
 drop schema net cascade;
@@ -10574,6 +10750,300 @@ end $$;
 rollback;
 
 -- ---------------------------------------------------------------------------
+\echo '• "estou indo ao mercado": a limpeza diária tira as idas de mais de 7 dias e o registro de 24 horas, de todas as casas'
+-- Até a limpeza, a ida antiga só saía no próximo aviso da mesma casa, e o registro do limite no próximo aviso de
+-- qualquer casa: a casa que nunca mais avisava guardava para sempre quem foi às compras, quando e com qual lista.
+-- Nenhum cliente executa a limpeza (o pg_cron roda como dono). Cada papel por si.
+do $$
+declare
+  who text;
+  fn constant regprocedure := 'public.forget_old_market_trips()'::regprocedure;
+begin
+  foreach who in array array['public', 'anon', 'authenticated'] loop
+    assert not has_function_privilege(who, fn, 'execute'), format('%s cannot execute the trips cleanup', who);
+  end loop;
+  assert not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = fn and a.grantee = 0),
+    'public has no grant on the trips cleanup';
+  assert (select prosecdef from pg_proc where oid = fn), 'the trips cleanup is security definer';
+  assert (select proconfig from pg_proc where oid = fn) @> array['search_path=""'], 'the trips cleanup has its search_path set';
+end $$;
+set role authenticated;
+do $$
+begin
+  perform public.forget_old_market_trips();
+  raise exception 'FAIL: a signed-in person ran the trips cleanup';
+exception when insufficient_privilege then null;
+end $$;
+set role anon;
+do $$
+begin
+  perform public.forget_old_market_trips();
+  raise exception 'FAIL: anon ran the trips cleanup';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+-- Os avisos de uma ida são achados como nas outras buscas: pelo índice das linhas do servidor, sem ler a agenda
+-- de todos os navegadores (o seqscan desligado só tira o empate de uma tabela pequena).
+do $$
+declare
+  line text;
+  plan text := '';
+begin
+  perform set_config('enable_seqscan', 'off', true);
+  for line in execute $sql$
+    explain select p.id from public.push_schedule p
+      where p.data ? 'server' and p.data ->> 'reminder' = any ('{ida:00000000-0000-0000-0000-000000000000}'::text[])
+      order by p.id
+      for update skip locked
+  $sql$ loop
+    plan := plan || line || ' / ';
+  end loop;
+  assert plan like '%Index Scan using push_schedule_server_reminder_idx%' or plan like '%Bitmap Index Scan on push_schedule_server_reminder_idx%',
+    'the cleanup reaches the notices of the old trips through the partial index: ' || plan;
+end $$;
+do $$
+begin
+  assert not exists (select 1 from public.market_trips where created_at < now() - interval '7 days'),
+    'before: the blocks above left no trip of more than 7 days';
+end $$;
+
+-- Casa F: Fábia avisa, Gil recebe em dois navegadores. Casa H: Hugo avisa uma vez, Iara recebe, e ninguém ali
+-- avisa de novo.
+\set user_fa '00000000-0000-0000-0000-0000000009b1'
+\set user_fg '00000000-0000-0000-0000-0000000009b2'
+\set user_fh '00000000-0000-0000-0000-0000000009b3'
+\set user_fi '00000000-0000-0000-0000-0000000009b4'
+insert into auth.users (id) values (:'user_fa'), (:'user_fg'), (:'user_fh'), (:'user_fi');
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_fa', false) \gset
+select (public.create_household('Casa F', 'Fábia')).id as hh_f \gset
+select invite_code as invite_f from public.households where id = :'hh_f' \gset
+select set_config('test.hh_f', :'hh_f', false) \gset
+insert into public.shopping_lists (name, kind) values ('Mercado', 'mercado') returning id as list_f1 \gset
+insert into public.shopping_lists (name, kind) values ('Feira', 'mercado') returning id as list_f2 \gset
+insert into public.shopping_lists (name, kind) values ('Padaria', 'mercado') returning id as list_f3 \gset
+insert into public.shopping_lists (name, kind) values ('Farmácia', 'farmacia') returning id as list_f4 \gset
+select set_config('test.list_f1', :'list_f1', false) \gset
+select set_config('test.list_f2', :'list_f2', false) \gset
+select set_config('test.list_f3', :'list_f3', false) \gset
+select set_config('test.list_f4', :'list_f4', false) \gset
+select set_config('request.jwt.claim.sub', :'user_fg', false) \gset
+select public.join_household(:'invite_f', 'Gil') \gset
+select public.register_push_subscription('https://fcm.googleapis.com/fcm/send/velha-g1', 'k', 'a', 'UTC') \gset
+select public.register_push_subscription('https://fcm.googleapis.com/fcm/send/velha-g2', 'k', 'a', 'UTC') \gset
+-- Um lembrete que o app de Gil agendou: a limpeza não mexe nele.
+insert into public.push_schedule (id, subscription_id, title, repeat, hour, minute)
+select gen_random_uuid(), s.id, 'Contas a pagar', 'daily', 8, 0 from public.push_subscriptions s where s.endpoint like '%/velha-g1';
+select set_config('request.jwt.claim.sub', :'user_fh', false) \gset
+select (public.create_household('Casa H', 'Hugo')).id as hh_h \gset
+select invite_code as invite_h from public.households where id = :'hh_h' \gset
+select set_config('test.hh_h', :'hh_h', false) \gset
+insert into public.shopping_lists (name, kind) values ('Mercado', 'mercado') returning id as list_h1 \gset
+select set_config('test.list_h1', :'list_h1', false) \gset
+select set_config('request.jwt.claim.sub', :'user_fi', false) \gset
+select public.join_household(:'invite_h', 'Iara') \gset
+select public.register_push_subscription('https://fcm.googleapis.com/fcm/send/velha-i1', 'k', 'a', 'UTC') \gset
+select set_config('request.jwt.claim.sub', :'user_fa', false) \gset
+do $$
+declare
+  r jsonb;
+  n int;
+begin
+  for n in 1..4 loop
+    r := public.announce_market_trip(current_setting('test.list_f' || n)::uuid);
+    assert (r ->> 'notified')::int = 1, 'Gil is told';
+    perform set_config('test.trip_f' || n, r ->> 'trip_id', false);
+  end loop;
+end $$;
+select set_config('request.jwt.claim.sub', :'user_fh', false) \gset
+do $$
+declare
+  r jsonb;
+begin
+  r := public.announce_market_trip(current_setting('test.list_h1')::uuid);
+  assert (r ->> 'notified')::int = 1, 'Iara is told';
+  perform set_config('test.trip_h1', r ->> 'trip_id', false);
+end $$;
+reset role;
+-- Oito dias depois: as idas das duas primeiras listas de Fábia e a de Hugo têm mais de 7 dias, e os avisos delas
+-- ficaram na fila (a entrega parou: é o caso raro, que a limpeza também cobre). O registro de Hugo e dois dos
+-- quatro de Fábia têm mais de 24 horas. A casa H não avisou de novo: a ida antiga continua lá.
+update public.market_trips set created_at = now() - interval '8 days'
+  where id in (current_setting('test.trip_f1')::uuid, current_setting('test.trip_f2')::uuid, current_setting('test.trip_h1')::uuid);
+update public.market_trip_log set created_at = now() - interval '8 days' where household_id = :'hh_h';
+update public.market_trip_log set created_at = now() - interval '25 hours'
+  where id in (select g.id from public.market_trip_log g where g.household_id = :'hh_f' order by g.id limit 2);
+select id as log_held from public.market_trip_log where household_id = :'hh_f' and created_at < now() - interval '24 hours' order by id limit 1 \gset
+select set_config('test.log_held', :'log_held', false) \gset
+select p.id as notice_claimed from public.push_schedule p join public.push_subscriptions s on s.id = p.subscription_id
+  where s.endpoint like '%/velha-g1' and p.data ->> 'reminder' = 'ida:' || current_setting('test.trip_f2') \gset
+do $$
+begin
+  assert exists (select 1 from public.market_trips where id = current_setting('test.trip_h1')::uuid),
+    'before: the old trip of a household that never announces again is still there';
+  assert (select count(*) from public.push_schedule where data ->> 'reminder' = 'ida:' || current_setting('test.trip_h1')) = 1,
+    'with its notice';
+end $$;
+
+-- A limpeza nunca espera uma linha que outra transação segura: com duas sessões de verdade, esta e uma segunda
+-- aberta com dblink (vem com o Postgres), que segura a ida da primeira lista (a lista é arquivada neste instante:
+-- o gatilho encerra a ida e tira os avisos dela), um aviso da segunda ida (a entrega o reservou) e uma linha velha
+-- do registro (outro aviso a está tirando). Com lock_timeout de 1 segundo, esperar qualquer uma seria um erro.
+select exists (select 1 from pg_available_extensions where name = 'dblink') as has_dblink \gset
+\if :has_dblink
+create schema trips_race;
+create extension dblink schema trips_race;
+select format(
+  'dbname=%s user=%s port=%s host=''%s''',
+  current_database(),
+  session_user,
+  current_setting('port'),
+  case when current_setting('listen_addresses') = '' then split_part(current_setting('unix_socket_directories'), ',', 1) else 'localhost' end
+) as trips_race_conn \gset
+select trips_race.dblink_connect('outra', :'trips_race_conn') as trips_race_connected \gset
+select trips_race.dblink_exec('outra', 'set statement_timeout = ''30s''') as trips_race_timeout \gset
+select trips_race.dblink_exec('outra', 'begin') as trips_race_begin \gset
+select trips_race.dblink_exec('outra', format('update public.shopping_lists set archived_at = now() where id = %L', :'list_f1')) as trips_race_archive \gset
+select trips_race.dblink_exec('outra', format('update public.push_schedule set claimed_at = now() where id = %L', :'notice_claimed')) as trips_race_claim \gset
+select trips_race.dblink_exec('outra', format('delete from public.market_trip_log where id = %L', :'log_held')) as trips_race_purge \gset
+set lock_timeout = '1s';
+do $$
+declare
+  f1 text := current_setting('test.trip_f1');
+  f2 text := current_setting('test.trip_f2');
+  h1 text := current_setting('test.trip_h1');
+begin
+  assert public.forget_old_market_trips() = 1, 'only the old trip nobody holds goes, and the cleanup does not wait for the others';
+  assert not exists (select 1 from public.market_trips where id = h1::uuid), 'the old trip of the household that never announced again is gone';
+  assert not exists (select 1 from public.push_schedule where data ->> 'reminder' = 'ida:' || h1), 'with its notice that had not gone out';
+  assert exists (select 1 from public.market_trips where id = f1::uuid), 'the trip another transaction holds stays for the next day';
+  assert exists (select 1 from public.market_trips where id = f2::uuid)
+    and (select count(*) from public.push_schedule where data ->> 'reminder' = 'ida:' || f2) = 2,
+    'a trip with a notice someone holds stays, with all its notices (also the one the cleanup could have taken)';
+  assert exists (select 1 from public.market_trip_log where id = current_setting('test.log_held')::uuid),
+    'the log row another transaction holds stays';
+  assert not exists (
+    select 1 from public.market_trip_log where created_at <= now() - interval '24 hours' and id <> current_setting('test.log_held')::uuid
+  ), 'every other log row of 24 hours or more is gone, of every household';
+end $$;
+reset lock_timeout;
+select trips_race.dblink_exec('outra', 'rollback') as trips_race_rollback \gset
+select trips_race.dblink_disconnect('outra') as trips_race_closed \gset
+drop extension dblink;
+drop schema trips_race;
+do $$
+declare
+  f1 text := current_setting('test.trip_f1');
+  f2 text := current_setting('test.trip_f2');
+begin
+  -- Na limpeza seguinte, nada é segurado: as duas saem.
+  assert public.forget_old_market_trips() = 2, 'the next run takes the two trips that were held';
+  assert not exists (select 1 from public.market_trips where id in (f1::uuid, f2::uuid)), 'both gone';
+  assert not exists (select 1 from public.push_schedule where data ->> 'reminder' in ('ida:' || f1, 'ida:' || f2)),
+    'with their notices that had not gone out';
+  assert not exists (select 1 from public.market_trip_log where created_at <= now() - interval '24 hours'), 'and the held log row is gone too';
+end $$;
+\else
+\echo '  (este Postgres não tem dblink: a limpeza com linhas seguradas por outra sessão não rodou; fica conferido que cada passo pula o que está travado)'
+do $$
+declare
+  src text := (select p.prosrc from pg_proc p where p.oid = 'public.forget_old_market_trips()'::regprocedure);
+begin
+  assert (select count(*) from regexp_matches(src, 'for update skip locked', 'g')) = 3,
+    'the trips, their notices and the log rows are picked with for update skip locked: the cleanup never waits';
+  assert public.forget_old_market_trips() = 3, 'the three old trips go';
+  assert not exists (select 1 from public.market_trips where created_at < now() - interval '7 days'), 'no trip of more than 7 days is left';
+  assert not exists (
+    select 1 from public.push_schedule
+    where data ->> 'reminder' in ('ida:' || current_setting('test.trip_f1'), 'ida:' || current_setting('test.trip_f2'), 'ida:' || current_setting('test.trip_h1'))
+  ), 'nor their notices that had not gone out';
+  assert not exists (select 1 from public.market_trip_log where created_at <= now() - interval '24 hours'), 'nor a log row of 24 hours or more';
+end $$;
+\endif
+do $$
+begin
+  assert public.forget_old_market_trips() = 0, 'run again, nothing else goes';
+  -- O que é recente fica: as idas das duas outras listas de Fábia com os avisos delas, as duas linhas novas do
+  -- registro (que seguem contando para o limite dela) e o lembrete do app de Gil.
+  assert (select count(*) from public.market_trips where household_id = current_setting('test.hh_f')::uuid) = 2, 'the recent trips stay';
+  assert (select count(*) from public.push_schedule where data ->> 'reminder' in
+    ('ida:' || current_setting('test.trip_f3'), 'ida:' || current_setting('test.trip_f4'))) = 4, 'with their notices (two browsers each)';
+  assert (select count(*) from public.market_trip_log where household_id = current_setting('test.hh_f')::uuid) = 2,
+    'the recent log rows stay';
+  assert not exists (select 1 from public.market_trip_log where household_id = current_setting('test.hh_h')::uuid),
+    'nothing of the household that never announced again is left in the log';
+  assert exists (select 1 from public.push_schedule where title = 'Contas a pagar' and not (data ? 'server')),
+    'the reminder the app scheduled is not touched';
+end $$;
+
+-- As bordas são as de announce_market_trip: a ida com 7 dias exatos fica (sai a de mais de 7 dias); a linha do
+-- registro com 24 horas exatas sai (com 24 horas a linha não conta mais para o limite). Num comando só, com o
+-- mesmo now().
+do $$
+declare
+  f3 uuid := current_setting('test.trip_f3')::uuid;
+  f4 uuid := current_setting('test.trip_f4')::uuid;
+  first_log uuid := (select g.id from public.market_trip_log g where g.household_id = current_setting('test.hh_f')::uuid order by g.id limit 1);
+begin
+  update public.market_trips set created_at = now() - interval '7 days' - interval '1 second' where id = f3;
+  update public.market_trips set created_at = now() - interval '7 days' where id = f4;
+  update public.market_trip_log set created_at = now() - interval '24 hours' where id = first_log;
+  update public.market_trip_log set created_at = now() - interval '24 hours' + interval '1 second'
+    where household_id = current_setting('test.hh_f')::uuid and id <> first_log;
+  assert public.forget_old_market_trips() = 1, 'one second past 7 days, the trip goes';
+  assert not exists (select 1 from public.market_trips where id = f3), 'the trip of more than 7 days is gone';
+  assert not exists (select 1 from public.push_schedule where data ->> 'reminder' = 'ida:' || f3::text), 'with its notices';
+  assert exists (select 1 from public.market_trips where id = f4)
+    and (select count(*) from public.push_schedule where data ->> 'reminder' = 'ida:' || f4::text) = 2,
+    'the trip of exactly 7 days stays, with its notices';
+  assert not exists (select 1 from public.market_trip_log where id = first_log), 'the log row of exactly 24 hours is gone';
+  assert (select count(*) from public.market_trip_log where household_id = current_setting('test.hh_f')::uuid) = 1,
+    'one second younger, the log row stays';
+end $$;
+delete from public.households where id in (:'hh_f', :'hh_h');
+delete from public.push_subscriptions where endpoint like '%/velha-%';
+
+-- O agendamento: com o pg_cron, a migração agenda a limpeza todo dia às 4h57 UTC, com um nome só (aplicada de
+-- novo, troca o agendamento em vez de duplicar). O banco dos testes não tem o pg_cron (a migração passou sem
+-- agendar nada); aqui, um cron de mentira, com a tabela dos agendamentos, o schedule e o unschedule, e a migração
+-- aplicada de novo por cima, num bloco desfeito no fim.
+begin;
+create schema cron;
+create table cron.job (
+  jobid bigserial primary key,
+  jobname text not null unique,
+  schedule text not null,
+  command text not null
+);
+create function cron.schedule(text, text, text) returns bigint language sql
+  as $$ insert into cron.job (jobname, schedule, command) values ($1, $2, $3) returning jobid $$;
+create function cron.unschedule(text) returns boolean language sql
+  as $$ with gone as (delete from cron.job j where j.jobname = $1 returning 1) select count(*) = 1 from gone $$;
+-- Um agendamento antigo com o mesmo nome (uma aplicação anterior) é trocado; o nome é único, e duplicar seria um erro.
+insert into cron.job (jobname, schedule, command) values ('market-trips-cleanup', '0 0 * * *', 'select 1');
+drop function public.forget_old_market_trips();
+\ir ../../supabase/migrations/20261210002307_market_trips_forgotten.sql
+do $$
+begin
+  assert (select count(*) from cron.job where jobname = 'market-trips-cleanup') = 1, 'one job';
+  assert (select schedule = '57 4 * * *' and command = 'select public.forget_old_market_trips()' from cron.job where jobname = 'market-trips-cleanup'),
+    'every day at 4:57 UTC, calling the cleanup';
+end $$;
+drop function public.forget_old_market_trips();
+\ir ../../supabase/migrations/20261210002307_market_trips_forgotten.sql
+do $$
+declare
+  who text;
+begin
+  assert (select count(*) from cron.job where jobname = 'market-trips-cleanup') = 1, 'applied again: still one job';
+  foreach who in array array['public', 'anon', 'authenticated'] loop
+    assert not has_function_privilege(who, 'public.forget_old_market_trips()', 'execute'),
+      format('written by the migration: %s cannot execute the trips cleanup', who);
+  end loop;
+end $$;
+rollback;
+
+-- ---------------------------------------------------------------------------
 \echo '• "Acabou" na despensa: add_to_list só põe o item numa lista aberta da casa, uma vez'
 -- Casa D (Dora) e Casa E (Edu), cada uma com as suas listas.
 \set user_dl '00000000-0000-0000-0000-0000000000d1'
@@ -13005,7 +13475,8 @@ begin
   -- As peças internas e a foto do dia: ninguém do app.
   foreach f in array array[
     'public.snapshot_app_stats()', 'public.app_signals()', 'public.app_activity_users(timestamptz, timestamptz)',
-    'public.app_last_seen()', 'public.app_platform(text)', 'public.app_client(text)'
+    'public.app_last_seen()', 'public.app_platform(text)', 'public.app_client(text)',
+    'public.app_shown_count(bigint, bigint, integer)'
   ] loop
     assert not has_function_privilege('anon', f, 'execute'), 'anon cannot call ' || f;
     assert not has_function_privilege('authenticated', f, 'execute'), 'members cannot call ' || f;
@@ -13021,10 +13492,23 @@ begin
     assert (select prosecdef and proconfig = array['search_path=""'] from pg_proc where oid = f::regprocedure),
       f || ' is security definer with a fixed search_path';
   end loop;
-  foreach f in array array['public.app_platform(text)', 'public.app_client(text)'] loop
+  foreach f in array array['public.app_platform(text)', 'public.app_client(text)', 'public.app_shown_count(bigint, bigint, integer)'] loop
     assert (select provolatile = 'i' and not prosecdef and proconfig = array['search_path=""'] from pg_proc where oid = f::regprocedure),
       f || ' is immutable, runs as the caller, with a fixed search_path';
   end loop;
+
+  -- A regra do mínimo (20261210002436_app_dashboard_small_counts): o número sai quando é zero ou quando vem de pelo
+  -- menos 5 casas ou pessoas; senão, null. O grupo pode ser outro que o número (fichas de N casas, mensagens de N
+  -- casas).
+  assert public.app_shown_count(0, 0, 5) = 0, 'zero stays zero';
+  assert public.app_shown_count(0, 3, 5) = 0, 'zero stays zero, whatever the group';
+  assert public.app_shown_count(1, 1, 5) is null, 'one is withheld';
+  assert public.app_shown_count(4, 4, 5) is null, 'four is withheld';
+  assert public.app_shown_count(5, 5, 5) = 5, 'five comes out';
+  assert public.app_shown_count(1234, 1234, 5) = 1234, 'and every number above it';
+  assert public.app_shown_count(6, 2, 5) is null, 'six records of two households are withheld';
+  assert public.app_shown_count(3, 5, 5) = 3, 'three records of five households come out';
+  assert public.app_shown_count(7, 0, 5) is null, 'a use whose households are gone is withheld';
 
   -- A migração gravou os 30 dias antes dela (um piso) e o dia em que rodou.
   assert (
@@ -13162,10 +13646,12 @@ begin
     'accounts', 'active', 'ai', 'beta', 'clients', 'daily', 'features', 'generated_at', 'households', 'platforms', 'push',
     'receipt_sources', 'retention', 'shared_prices', 'signups', 'terms', 'today'
   ], 'the dashboard has exactly the agreed keys: ' || j::text;
-  assert j -> 'accounts' = '{"total": 1, "new_7d": 0, "new_30d": 0, "confirmed": 1, "in_household": 0}', 'one account: ' || (j -> 'accounts')::text;
+  -- Menos de 5: a conta confirmada e a sem casa (o total menos as em casa) ficam escondidas; o total é da base.
+  assert j -> 'accounts' = '{"total": 1, "new_7d": 0, "new_30d": 0, "confirmed": null, "in_household": null}', 'one account: ' || (j -> 'accounts')::text;
   assert j -> 'active' = '{"d1": 0, "d7": 0, "d30": 0}', 'nobody active';
   assert j -> 'retention' = '{"eligible": 1, "returned": 0}', 'without a signal she did not come back';
-  assert j -> 'households' = '{"total": 0, "shared": 0, "members": 0, "people_without_app": 0, "pets": 0, "new_30d": 0}', 'no household';
+  -- As pessoas nas casas (zero) dariam a sem casa ao lado do total de contas: escondidas com ela.
+  assert j -> 'households' = '{"total": 0, "shared": 0, "members": null, "people_without_app": 0, "pets": 0, "new_30d": 0}', 'no household';
   assert jsonb_array_length(j -> 'signups') = 30 and (select bool_and((e ->> 'count')::int = 0) from jsonb_array_elements(j -> 'signups') e),
     'thirty days, every one with zero';
   assert j -> 'signups' -> 29 ->> 'day' = to_char(today, 'YYYY-MM-DD') and j -> 'signups' -> 0 ->> 'day' = to_char(today - 29, 'YYYY-MM-DD'),
@@ -13424,54 +13910,63 @@ begin
   assert j ->> 'generated_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$', 'generated_at in UTC: ' || (j ->> 'generated_at');
   assert (j ->> 'generated_at')::timestamptz = date_trunc('second', now()), 'generated now';
   assert j ->> 'today' = to_char(today, 'YYYY-MM-DD'), 'today in São Paulo';
-  assert j -> 'accounts' = '{"total": 5, "new_7d": 1, "new_30d": 3, "confirmed": 4, "in_household": 4}', 'accounts: ' || (j -> 'accounts')::text;
+  -- Os totais da base saem exatos; todo número de menos de 5 casas ou pessoas vem null (zero continua zero). Aqui:
+  -- 4 contas confirmadas, 1 sem casa (as em casa ficam escondidas junto, senão a diferença daria a sem casa).
+  assert j -> 'accounts' = '{"total": 5, "new_7d": 1, "new_30d": 3, "confirmed": null, "in_household": null}', 'accounts: ' || (j -> 'accounts')::text;
   assert j -> 'active' = '{"d1": 3, "d7": 4, "d30": 5}', 'active: Ana, Beto, Dani in a day; Fabi in a week; Caio in a month: ' || (j -> 'active')::text;
-  assert j -> 'retention' = '{"eligible": 4, "returned": 3}', 'Caio never came back after his first day: ' || (j -> 'retention')::text;
-  assert j -> 'households' = '{"total": 2, "shared": 1, "members": 4, "people_without_app": 1, "pets": 1, "new_30d": 1}',
-    'households: ' || (j -> 'households')::text;
+  assert j -> 'retention' = '{"eligible": 4, "returned": null}', 'three came back, fewer than 5: ' || (j -> 'retention')::text;
+  -- As pessoas nas casas (4) também: 5 contas menos 4 daria a sem casa, e 4 menos 2 casas, o teto das com 2 ou mais.
+  assert j -> 'households' = '{"total": 2, "shared": null, "members": null, "people_without_app": null, "pets": null, "new_30d": 1}',
+    'one shared household, one child of one household, one pet of one household: withheld: ' || (j -> 'households')::text;
   assert j -> 'signups' = (
     select jsonb_agg(jsonb_build_object('day', to_char(today - n, 'YYYY-MM-DD'), 'count', case when n in (2, 10, 20) then 1 else 0 end) order by n desc)
     from generate_series(0, 29) as n
   ), 'one account 2, 10 and 20 days ago (São Paulo days), every other day with zero: ' || (j -> 'signups')::text;
   assert j -> 'daily' = jsonb_build_array(
     jsonb_build_object('day', to_char(today - 30, 'YYYY-MM-DD'), 'accounts', 1, 'active_users', 1, 'households', 1, 'ai', '{}'::jsonb, 'backfilled', true),
+    -- O uso guardado do dia: cada tipo de menos de 5 casas no mês vem null; o zero sai.
     jsonb_build_object('day', to_char(today, 'YYYY-MM-DD'), 'accounts', 5, 'active_users', 2 + beto_today, 'households', 2,
-      'ai', '{"chat": 244, "photo": 164, "menu": 39, "nfce": 0, "finance": 0, "product": 90}'::jsonb, 'backfilled', false)
+      'ai', '{"chat": null, "photo": null, "menu": null, "nfce": 0, "finance": 0, "product": null}'::jsonb, 'backfilled', false)
   ), 'the 30 days plus the day before, oldest first: ' || (j -> 'daily')::text;
   assert j -> 'ai' ->> 'month' = this_month, 'the AI month';
+  -- Uma ou duas casas em cada mês e tipo: o uso e as casas ficam escondidos; o tipo sem uso sai zero.
   assert j -> 'ai' -> 'months' = jsonb_build_array(
-    jsonb_build_object('month', last_month, 'kind', 'chat', 'uses', 7, 'households', 1),
-    jsonb_build_object('month', this_month, 'kind', 'chat', 'uses', 244, 'households', 2),
-    jsonb_build_object('month', this_month, 'kind', 'menu', 'uses', 39, 'households', 2),
+    jsonb_build_object('month', last_month, 'kind', 'chat', 'uses', null, 'households', null),
+    jsonb_build_object('month', this_month, 'kind', 'chat', 'uses', null, 'households', null),
+    jsonb_build_object('month', this_month, 'kind', 'menu', 'uses', null, 'households', null),
     jsonb_build_object('month', this_month, 'kind', 'nfce', 'uses', 0, 'households', 0),
-    jsonb_build_object('month', this_month, 'kind', 'photo', 'uses', 164, 'households', 2),
-    jsonb_build_object('month', this_month, 'kind', 'product', 'uses', 90, 'households', 2)
+    jsonb_build_object('month', this_month, 'kind', 'photo', 'uses', null, 'households', null),
+    jsonb_build_object('month', this_month, 'kind', 'product', 'uses', null, 'households', null)
   ), 'six months by month and kind, without the older one: ' || (j -> 'ai' -> 'months')::text;
-  assert j -> 'ai' -> 'near_limit' = '[{"kind": "chat", "households": 1}, {"kind": "photo", "households": 1}, {"kind": "menu", "households": 1}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": 1}]',
-    'near the limit from 80%: ' || (j -> 'ai' -> 'near_limit')::text;
-  assert j -> 'ai' -> 'at_limit' = '[{"kind": "chat", "households": 0}, {"kind": "photo", "households": 0}, {"kind": "menu", "households": 1}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": 1}]',
+  assert j -> 'ai' -> 'near_limit' = '[{"kind": "chat", "households": null}, {"kind": "photo", "households": null}, {"kind": "menu", "households": null}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": null}]',
+    'near the limit from 80%, one household each: withheld: ' || (j -> 'ai' -> 'near_limit')::text;
+  assert j -> 'ai' -> 'at_limit' = '[{"kind": "chat", "households": 0}, {"kind": "photo", "households": 0}, {"kind": "menu", "households": null}, {"kind": "nfce", "households": 0}, {"kind": "finance", "households": 0}, {"kind": "product", "households": null}]',
     'at the limit: ' || (j -> 'ai' -> 'at_limit')::text;
+  -- A lista, as notas e as tarefas, de uma ou duas casas: escondidas, também os registros.
   assert j -> 'features' = (
     select jsonb_agg(jsonb_build_object(
         'key', f.key,
-        'households', case f.key when 'lista' then 2 when 'notas' then 2 when 'tarefas' then 2 else 0 end,
-        'households_30d', case f.key when 'lista' then 1 when 'notas' then 1 when 'tarefas' then 1 else 0 end,
-        'events_30d', case f.key when 'lista' then 2 when 'notas' then 1 when 'tarefas' then 1 else 0 end
+        'households', case when f.key in ('lista', 'notas', 'tarefas') then null else 0 end,
+        'households_30d', case when f.key in ('lista', 'notas', 'tarefas') then null else 0 end,
+        'events_30d', case when f.key in ('lista', 'notas', 'tarefas') then null else 0 end
       ) order by f.pos)
     from unnest(array[
       'lista', 'notas', 'despensa', 'gastos', 'contas', 'orcamento', 'remedios', 'consultas', 'exames', 'vacinas',
       'tarefas', 'compromissos', 'cardapio', 'suprimentos', 'aparelhos', 'documentos', 'prestadores', 'treinos', 'dieta'
     ]) with ordinality as f (key, pos)
   ), 'features in the agreed order: ' || (j -> 'features')::text;
-  assert j -> 'receipt_sources' = '[{"source": "qrcode", "receipts_30d": 0}, {"source": "ai", "receipts_30d": 1}, {"source": "manual", "receipts_30d": 0}]',
-    'confirmed receipts of 30 days by source: ' || (j -> 'receipt_sources')::text;
-  assert j -> 'platforms' = '[{"platform": "ios", "users": 2}, {"platform": "android", "users": 1}, {"platform": "computador", "users": 1}]',
-    'Ana counts on the computer and on the iPhone; her old Android, the deleted and the anonymous account do not: ' || (j -> 'platforms')::text;
-  assert j -> 'clients' = '[{"client": "navegador", "users": 3}, {"client": "app", "users": 1}]', 'clients: ' || (j -> 'clients')::text;
-  assert j -> 'push' = '{"subscriptions": 3, "users": 2}', 'push: ' || (j -> 'push')::text;
-  assert j -> 'terms' = '[{"version": "2026-10-22", "users": 2}, {"version": "2026-10-20", "users": 1}]', 'terms, newest first: ' || (j -> 'terms')::text;
-  assert j -> 'beta' = '[{"feature": "finance", "users": 1}]', 'beta: ' || (j -> 'beta')::text;
-  assert j -> 'shared_prices' = '{"rows": 1}', 'shared prices: only the count';
+  assert j -> 'receipt_sources' = '[{"source": "qrcode", "receipts_30d": 0}, {"source": "ai", "receipts_30d": null}, {"source": "manual", "receipts_30d": 0}]',
+    'confirmed receipts of 30 days by source, one household: withheld: ' || (j -> 'receipt_sources')::text;
+  -- Ana conta no computador e no iPhone; o Android velho dela, a conta apagada e a anônima, não. Todos de menos de 5
+  -- pessoas: escondidos, e na ordem do nome (a ordem não diz o tamanho).
+  assert j -> 'platforms' = '[{"platform": "android", "users": null}, {"platform": "computador", "users": null}, {"platform": "ios", "users": null}]',
+    'platforms: ' || (j -> 'platforms')::text;
+  assert j -> 'clients' = '[{"client": "app", "users": null}, {"client": "navegador", "users": null}]', 'clients: ' || (j -> 'clients')::text;
+  assert j -> 'push' = '{"subscriptions": null, "users": null}', 'push, two people: ' || (j -> 'push')::text;
+  assert j -> 'terms' = '[{"version": "2026-10-22", "users": null}, {"version": "2026-10-20", "users": null}]', 'terms, newest first: ' || (j -> 'terms')::text;
+  assert j -> 'beta' = '[{"feature": "finance", "users": null}]', 'beta: ' || (j -> 'beta')::text;
+  -- A linha dos preços compartilhados: só uma casa confirmou uma nota lida pelo app (as únicas que escrevem nela).
+  assert j -> 'shared_prices' = '{"rows": null}', 'shared prices: the count, withheld: ' || (j -> 'shared_prices')::text;
   -- Só totais: nenhum id, e-mail ou nome.
   assert j::text !~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'no uuid in the dashboard';
   assert position('@' in j::text) = 0, 'no e-mail in the dashboard';
@@ -13565,6 +14060,207 @@ begin
   assert s.ai_month = '{"chat": 245, "photo": 164, "menu": 39, "nfce": 0, "finance": 0, "product": 0}',
     'the kinds without use this month stay at zero beside the sums: ' || s.ai_month::text;
 end $$;
+
+-- Com 5 casas ou pessoas ou mais, o número sai exato; abaixo disso, continua escondido. Quatro pessoas novas (de
+-- 15 dias atrás, de volta agora), cada uma com a casa dela, e Caio entra na casa da Ana.
+reset role;
+insert into auth.users (id, email, created_at, email_confirmed_at, last_sign_in_at) values
+  ('00000000-0000-0000-0000-0000000004b1', 'gabi@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now()),
+  ('00000000-0000-0000-0000-0000000004b2', 'hugo@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now()),
+  ('00000000-0000-0000-0000-0000000004b3', 'iara@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now()),
+  ('00000000-0000-0000-0000-0000000004b4', 'joao@exemplo.com', pg_temp.sp(15, '10:00'), pg_temp.sp(15, '10:05'), now());
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b1', true) \gset
+select (public.create_household('Casa da Gabi', 'Gabi')).id as adm_h3 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b2', true) \gset
+select (public.create_household('Casa do Hugo', 'Hugo')).id as adm_h4 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b3', true) \gset
+select (public.create_household('Casa da Iara', 'Iara')).id as adm_h5 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004b4', true) \gset
+select (public.create_household('Casa do João', 'João')).id as adm_h6 \gset
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a3', true) \gset
+select public.join_household(:'adm_invite', 'Caio') \gset
+reset role;
+select set_config('request.jwt.claim.sub', '', true) \gset
+select set_config('test.adm_new', concat_ws(',', :'adm_h3', :'adm_h4', :'adm_h5', :'adm_h6'), true) \gset
+do $$
+declare
+  h1 uuid := current_setting('test.adm_h1')::uuid;
+  h2 uuid := current_setting('test.adm_h2')::uuid;
+  news uuid[] := string_to_array(current_setting('test.adm_new'), ',')::uuid[];
+  newcomers uuid[] := array[
+    '00000000-0000-0000-0000-0000000004b1', '00000000-0000-0000-0000-0000000004b2',
+    '00000000-0000-0000-0000-0000000004b3', '00000000-0000-0000-0000-0000000004b4'
+  ]::uuid[];
+  h uuid;
+  u uuid;
+  list_id uuid;
+begin
+  assert cardinality(news) = 4, 'four new households';
+  -- Mais quatro crianças sem o app na casa da Ana e uma na da Dani: 6 fichas de 2 casas, que continuam escondidas.
+  insert into public.people (household_id, name) values (h1, 'Téo'), (h1, 'Nina'), (h1, 'Bia'), (h1, 'Léo'), (h2, 'Mel');
+  -- Um pet na casa da Ana e um em cada casa nova: 6 pets de 6 casas, exatos.
+  insert into public.people (household_id, name, kind) select x, 'Pet', 'pet' from unnest(array[h1] || news) as x;
+  -- Cada casa nova põe um item na lista, confirma uma nota por foto e uma pelo QR code e manda uma mensagem ao Nuke;
+  -- a Ana, mais uma nota pelo QR code. Cinco casas por origem: as origens saem.
+  foreach h in array news loop
+    insert into public.shopping_lists (household_id, name) values (h, 'Mercado') returning id into list_id;
+    insert into public.shopping_list_items (household_id, list_id, name) values (h, list_id, 'Arroz');
+    insert into public.receipts (household_id, status, source, total) values (h, 'confirmed', 'ai', 10), (h, 'confirmed', 'qrcode', 12);
+    insert into public.ai_usage (household_id, month, kind, count) values (h, public.ai_month(), 'chat', 1);
+  end loop;
+  insert into public.receipts (household_id, status, source, total) values (h1, 'confirmed', 'qrcode', 15);
+  -- Cinco pessoas no Android pelo navegador (as novas e o Caio).
+  foreach u in array newcomers || '00000000-0000-0000-0000-0000000004a3'::uuid loop
+    insert into auth.sessions (user_id, created_at, updated_at, user_agent) values
+      (u, now() - interval '1 hour', now() - interval '1 hour',
+       'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Mobile Safari/537.36');
+  end loop;
+  -- Três delas com os avisos do navegador e os termos atuais: 5 pessoas em cada, com a Ana e o Beto.
+  insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+  select x.person, 'https://fcm.googleapis.com/fcm/send/painel-novo-' || x.n, 'k', 'a'
+  from unnest(newcomers[1:3]) with ordinality as x (person, n);
+  insert into public.terms_acceptances (user_id, version) select x.person, '2026-10-22' from unnest(newcomers[1:3]) as x (person);
+end $$;
+select public.snapshot_app_stats() \gset
+
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+  today date := (now() at time zone 'America/Sao_Paulo')::date;
+  this_month text := to_char(now() at time zone 'America/Sao_Paulo', 'YYYY-MM');
+  last_month text := to_char(date_trunc('month', (now() at time zone 'America/Sao_Paulo')::date::timestamp) - interval '1 month', 'YYYY-MM');
+begin
+  -- 9 contas (Gil e Eli apagadas, a anônima fora): nenhuma sem casa, então as em casa saem. 8 confirmadas, mas
+  -- elas dariam a 1 sem confirmar (o Caio): escondidas.
+  assert j -> 'accounts' = '{"total": 9, "new_7d": 1, "new_30d": 7, "confirmed": null, "in_household": 9}', 'accounts: ' || (j -> 'accounts')::text;
+  assert j -> 'retention' = '{"eligible": 8, "returned": 8}', 'eight came back: ' || (j -> 'retention')::text;
+  -- Seis casas; 6 pets de 6 casas saem; 6 crianças de 2 casas, não; uma casa só com 2 ou mais pessoas, também não, e
+  -- nem as 9 pessoas nas casas, que menos as 6 casas dariam um teto para ela.
+  assert j -> 'households' = '{"total": 6, "shared": null, "members": null, "people_without_app": null, "pets": 6, "new_30d": 5}',
+    'households: ' || (j -> 'households')::text;
+  -- O Nuke deste mês, de 6 casas, sai: no mês e no uso guardado de hoje. O mês passado (1 casa) e os outros tipos
+  -- (2 casas), não.
+  assert j -> 'ai' -> 'months' @> jsonb_build_array(jsonb_build_object('month', this_month, 'kind', 'chat', 'uses', 249, 'households', 6)),
+    'this month''s Nuke, six households: ' || (j -> 'ai' -> 'months')::text;
+  assert j -> 'ai' -> 'months' @> jsonb_build_array(jsonb_build_object('month', last_month, 'kind', 'chat', 'uses', null, 'households', null)),
+    'last month''s Nuke, one household: ' || (j -> 'ai' -> 'months')::text;
+  assert (select e -> 'ai' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today, 'YYYY-MM-DD'))
+    = '{"chat": 249, "photo": null, "menu": null, "nfce": 0, "finance": 0, "product": 0}',
+    'today''s stored use: ' || (j -> 'daily')::text;
+  assert j -> 'ai' -> 'near_limit' -> 0 = '{"kind": "chat", "households": null}', 'one household near the Nuke''s limit: withheld';
+  -- A lista e as notas, de 5 casas em 30 dias, saem com os registros; as tarefas (1 casa), não.
+  assert (select e from jsonb_array_elements(j -> 'features') e where e ->> 'key' = 'lista')
+    = '{"key": "lista", "households": 6, "households_30d": 5, "events_30d": 6}', 'the list: ' || (j -> 'features')::text;
+  assert (select e from jsonb_array_elements(j -> 'features') e where e ->> 'key' = 'notas')
+    = '{"key": "notas", "households": 6, "households_30d": 5, "events_30d": 10}', 'the receipts: ' || (j -> 'features')::text;
+  assert (select e from jsonb_array_elements(j -> 'features') e where e ->> 'key' = 'tarefas')
+    = '{"key": "tarefas", "households": null, "households_30d": null, "events_30d": null}', 'the chores: ' || (j -> 'features')::text;
+  -- Cinco casas em cada origem: todas saem, e somam as notas da função.
+  assert j -> 'receipt_sources' = '[{"source": "qrcode", "receipts_30d": 5}, {"source": "ai", "receipts_30d": 5}, {"source": "manual", "receipts_30d": 0}]',
+    'receipt sources: ' || (j -> 'receipt_sources')::text;
+  -- O Android (5 pessoas) sai e vem antes; o computador e o iPhone, escondidos, na ordem do nome.
+  assert j -> 'platforms' = '[{"platform": "android", "users": 5}, {"platform": "computador", "users": null}, {"platform": "ios", "users": null}]',
+    'platforms: ' || (j -> 'platforms')::text;
+  assert j -> 'clients' = '[{"client": "navegador", "users": 7}, {"client": "app", "users": null}]', 'clients: ' || (j -> 'clients')::text;
+  assert j -> 'push' = '{"subscriptions": 6, "users": 5}', 'push: ' || (j -> 'push')::text;
+  assert j -> 'terms' = '[{"version": "2026-10-22", "users": 5}, {"version": "2026-10-20", "users": null}]', 'terms: ' || (j -> 'terms')::text;
+  assert j -> 'beta' = '[{"feature": "finance", "users": null}]', 'beta, one person: ' || (j -> 'beta')::text;
+  -- Cinco casas confirmaram nota lida pelo app: a contagem dos preços compartilhados sai.
+  assert j -> 'shared_prices' = '{"rows": 1}', 'shared prices: ' || (j -> 'shared_prices')::text;
+  -- Continua só com totais: nenhum id, e-mail ou nome.
+  assert j::text !~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'no uuid in the dashboard';
+  assert position('@' in j::text) = 0, 'no e-mail in the dashboard';
+  assert j::text !~ '(Ana|Beto|Dani|Gabi|Hugo|Iara|João|Lia|Rex|Pet|Casa|MERCADO|ARROZ)', 'no name of a person, household, store or item';
+end $$;
+
+-- O uso guardado de um dia sai pelas casas que já tinham usado naquele dia (guardadas na foto dele), não pelas do mês
+-- agora: com 6 casas no Nuke deste mês, a véspera em que só 1 casa tinha usado continua escondida, e um dia guardado
+-- antes de 20261210002436 (sem as casas) também.
+reset role;
+insert into public.app_daily_stats (day, accounts, active_users, households, ai_month, ai_month_households, backfilled)
+values
+  ((now() at time zone 'America/Sao_Paulo')::date - 1, 9, 1, 6,
+   '{"chat": 3, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}',
+   '{"chat": 1, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}', false),
+  ((now() at time zone 'America/Sao_Paulo')::date - 2, 9, 1, 6,
+   '{"chat": 2, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}', '{}', false)
+on conflict (day) do update set ai_month = excluded.ai_month, ai_month_households = excluded.ai_month_households,
+  backfilled = excluded.backfilled;
+do $$
+declare
+  s public.app_daily_stats;
+begin
+  select * into s from public.app_daily_stats where day = (now() at time zone 'America/Sao_Paulo')::date;
+  assert s.ai_month_households = '{"chat": 6, "photo": 2, "menu": 2, "nfce": 0, "finance": 0, "product": 0}',
+    'the snapshot keeps how many households used each kind this month, zero included: ' || s.ai_month_households::text;
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+  today date := (now() at time zone 'America/Sao_Paulo')::date;
+begin
+  assert (select e -> 'ai' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today - 1, 'YYYY-MM-DD'))
+    = '{"chat": null, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}',
+    'a day when one household had used the Nuke: withheld, whatever the month has now: ' || (j -> 'daily')::text;
+  assert (select e -> 'ai' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today - 2, 'YYYY-MM-DD'))
+    = '{"chat": null, "photo": 0, "menu": 0, "nfce": 0, "finance": 0, "product": 0}',
+    'a day stored without the households: withheld: ' || (j -> 'daily')::text;
+  assert (select e -> 'ai' ->> 'chat' from jsonb_array_elements(j -> 'daily') e where e ->> 'day' = to_char(today, 'YYYY-MM-DD')) = '249',
+    'today, six households: out';
+end $$;
+
+-- As pessoas nas casas (uma vez por casa de cada uma) saem só quando não dão de volta nenhum número escondido: nem as
+-- sem casa, nem um teto para as casas com 2 ou mais pessoas, nem as casas a mais de quem tem mais de uma. Beto,
+-- Fabi, Dani e Caio entram cada um numa casa nova: 5 casas com 2 ou mais pessoas, mas 4 casas a mais (13 pessoas
+-- nas casas, 9 contas em alguma casa), e elas continuam escondidas.
+reset role;
+do $$
+declare
+  news uuid[] := string_to_array(current_setting('test.adm_new'), ',')::uuid[];
+begin
+  insert into public.household_members (household_id, user_id, display_name) values
+    (news[1], '00000000-0000-0000-0000-0000000004a2', 'Beto'),
+    (news[2], '00000000-0000-0000-0000-0000000004a7', 'Fabi'),
+    (news[3], '00000000-0000-0000-0000-0000000004a4', 'Dani'),
+    (news[4], '00000000-0000-0000-0000-0000000004a3', 'Caio');
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+begin
+  assert j -> 'accounts' -> 'in_household' = '9', 'nine accounts in a household: ' || (j -> 'accounts')::text;
+  assert j -> 'households' = '{"total": 6, "shared": 5, "members": null, "people_without_app": null, "pets": 6, "new_30d": 5}',
+    'five shared households come out; the people in the households, minus the nine accounts, would give four extra houses: '
+      || (j -> 'households')::text;
+end $$;
+-- Mais uma: Gabi entra na casa da Dani. 6 casas com 2 ou mais pessoas, 5 casas a mais: as 14 pessoas nas casas saem.
+-- E o Caio confirma o e-mail: as 9 confirmadas saem (nenhuma sem confirmar).
+reset role;
+do $$
+begin
+  insert into public.household_members (household_id, user_id, display_name)
+  values (current_setting('test.adm_h2')::uuid, '00000000-0000-0000-0000-0000000004b1', 'Gabi');
+  update auth.users set email_confirmed_at = now() where id = '00000000-0000-0000-0000-0000000004a3';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000004a1', true) \gset
+do $$
+declare
+  j jsonb := public.app_dashboard();
+begin
+  assert j -> 'households' = '{"total": 6, "shared": 6, "members": 14, "people_without_app": null, "pets": 6, "new_30d": 5}',
+    'nothing small to give back: the people in the households come out: ' || (j -> 'households')::text;
+  assert j -> 'accounts' = '{"total": 9, "new_7d": 1, "new_30d": 7, "confirmed": 9, "in_household": 9}',
+    'every account confirmed: the count comes out: ' || (j -> 'accounts')::text;
+end $$;
+reset role;
 rollback;
 
 do $$
@@ -13772,7 +14468,8 @@ begin
   assert (select name from public.stores where id = current_setting('test.n_cbd')::uuid) = 'COMPANHIA BRASILEIRA DE DISTRIBUICAO', 'the store keeps its note name';
 end $$;
 
--- A moderação vê o CNPJ com o nome da nota, o endereço, em quantas casas está e os apelidos, sem saber de quem.
+-- A moderação vê o CNPJ com o nome da nota, o endereço e o que a Receita disse. Em quantas casas está e os apelidos
+-- que as casas deram, só de 5 casas em diante (o bloco "poucas casas" mais abaixo); aqui são duas.
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
 do $$
@@ -13782,8 +14479,8 @@ begin
   select * into rv from public.store_names_for_review() where cnpj = '47508411000156';
   assert rv.note_name = 'COMPANHIA BRASILEIRA DE DISTRIBUICAO', 'the note name';
   assert rv.address = 'Av. Epitácio Pessoa, 4200', 'the address';
-  assert rv.households = 2, 'in two households';
-  assert rv.nicknames = '[{"name": "Pão de Açúcar Miramar", "households": 1}]'::jsonb, 'the nickname and how many gave it, never who';
+  assert rv.households is null, 'in fewer than 5 households: no count';
+  assert rv.nicknames = '[]'::jsonb, 'the nickname of one household is not returned';
   assert rv.receita_status = 'sem_fantasia' and rv.name is null, 'and what the Receita said';
 
   perform public.review_store_name('47508411000156', '  Pão de   Açúcar ');
@@ -14120,7 +14817,10 @@ begin
   assert (select request_id is not null from public.store_names where cnpj = '16345678000146'), 'the others still wait';
 end $$;
 
--- A moderação vê o nome da nota e os apelidos sem CPF, e os nomes padrão das outras lojas da mesma empresa.
+-- A moderação vê o nome da nota e os apelidos sem CPF, e os nomes padrão das outras lojas da mesma empresa. O
+-- gatilho stores_clean_cpf (20261210002225) já tira o CPF ao gravar; sem ele, os nomes ficam gravados com o CPF,
+-- como antes daquela migração, e é a própria lista que tem de tirar.
+alter table public.stores disable trigger stores_clean_cpf;
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'user_n2', false) \gset
 insert into public.stores (name, cnpj) values ('JOSE DA SILVA 123.456.789-01', '31345678000195');
@@ -14128,6 +14828,12 @@ select set_config('request.jwt.claim.sub', :'user_n3', false) \gset
 insert into public.stores (name, cnpj) values ('JOSE DA SILVA 12345678901', '31345678000195');
 update public.stores set name = 'Zé da esquina CPF 12345678901' where cnpj = '31345678000195';
 reset role;
+alter table public.stores enable trigger stores_clean_cpf;
+do $$
+begin
+  assert (select count(*) from public.stores where cnpj = '31345678000195' and (name || ' ' || coalesce(printed_name, '')) ~ '\d{3}\.?\d{3}\.?\d{3}') = 2,
+    'the names are stored with the CPF, so the review list is what takes it out';
+end $$;
 insert into public.store_names (cnpj, name, source, reviewed_at) values
   ('47508411114402', 'Pão de Açúcar', 'revisao', now()), ('47508411000288', 'Pão de Açúcar', 'revisao', now()),
   ('47508411000369', 'Extra', 'revisao', now())
@@ -14140,11 +14846,104 @@ declare
 begin
   select * into rv from public.store_names_for_review() where cnpj = '31345678000195';
   assert rv.note_name = 'JOSE DA SILVA', 'the note name without the CPF';
-  assert rv.nicknames = '[{"name": "Zé da esquina", "households": 1}]'::jsonb, 'the nickname without the CPF';
+  -- O apelido sem o CPF, de 5 casas, está no bloco "poucas casas" abaixo; este é de uma casa só.
+  assert rv.nicknames = '[]'::jsonb and rv.households is null, 'a nickname of one household is not returned, nor the count';
   assert rv.company_names = '[]'::jsonb, 'no other store of the company';
   select * into rv from public.store_names_for_review() where cnpj = '47508411000156';
   assert rv.company_names = '[{"name": "Pão de Açúcar", "stores": 2}, {"name": "Extra", "stores": 1}]'::jsonb,
     'the standard names of the other stores of the company, and how many have each';
+end $$;
+reset role;
+
+-- Poucas casas (decisão do dono em 08/12/2026, 20261210003145_store_review_small_counts.sql): abaixo de 5 casas, a
+-- moderação não vê quantas são, nem o apelido que menos de 5 casas deram. Um mercado em 4 casas, depois em 5, 6 e
+-- 7; o mesmo apelido dado por 3 casas, por uma quarta com o CPF no nome (o mesmo texto que a moderação vê) e por
+-- uma quinta em maiúsculas; e outro dado por uma casa só.
+\set user_n4 '00000000-0000-0000-0000-0000000002f6'
+\set user_n5 '00000000-0000-0000-0000-0000000002f7'
+\set user_n6 '00000000-0000-0000-0000-0000000002f8'
+\set user_n7 '00000000-0000-0000-0000-0000000002f9'
+insert into auth.users (id) values (:'user_n4'), (:'user_n5'), (:'user_n6'), (:'user_n7');
+do $$
+begin
+  assert (select prosecdef and proconfig = array['search_path=""'] from pg_proc
+            where oid = 'public.store_names_for_review()'::regprocedure),
+    'the review list runs as the owner, with an empty search_path';
+  assert has_function_privilege('authenticated', 'public.store_names_for_review()', 'execute'), 'a signed-in moderator calls it';
+  assert not has_function_privilege('anon', 'public.store_names_for_review()', 'execute'), 'anon does not';
+  assert not has_function_privilege('public', 'public.store_names_for_review()', 'execute'), 'nor everyone (PUBLIC)';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_n4', false) \gset
+select (public.create_household('Casa da Lia', 'Lia')).id as hh_n4 \gset
+select set_config('request.jwt.claim.sub', :'user_n5', false) \gset
+select (public.create_household('Casa do Rui', 'Rui')).id as hh_n5 \gset
+select set_config('request.jwt.claim.sub', :'user_n6', false) \gset
+select (public.create_household('Casa da Bel', 'Bel')).id as hh_n6 \gset
+select set_config('request.jwt.claim.sub', :'user_n7', false) \gset
+select (public.create_household('Casa do Gus', 'Gus')).id as hh_n7 \gset
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+select set_config('request.jwt.claim.sub', :'user_n2', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Vendinha da Esquina' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n3', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Vendinha da Esquina' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n4', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Vendinha da Esquina' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+do $$
+declare
+  rv record;
+begin
+  select * into rv from public.store_names_for_review() where cnpj = '57345678000195';
+  assert rv.households is null, 'in 4 households: fewer than 5, no count';
+  assert rv.nicknames = '[]'::jsonb, 'a nickname of 3 households is not returned';
+  assert rv.note_name = 'MERCADINHO BOA VISTA LTDA' and rv.address = 'Rua das Flores, 12',
+    'what the note printed still shows: it is the store''s, not written by a household';
+end $$;
+select set_config('request.jwt.claim.sub', :'user_n5', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+-- O apelido gravado com o CPF, como antes de 20261210002225 (sem o gatilho que hoje o tira): quem o tira é a lista.
+reset role;
+alter table public.stores disable trigger stores_clean_cpf;
+set role authenticated;
+update public.stores set name = 'Vendinha da Esquina CPF 123.456.789-01' where cnpj = '57345678000195';
+reset role;
+alter table public.stores enable trigger stores_clean_cpf;
+do $$
+begin
+  assert (select name from public.stores where cnpj = '57345678000195' and household_id = (
+            select household_id from public.household_members where user_id = '00000000-0000-0000-0000-0000000002f7'))
+    = 'Vendinha da Esquina CPF 123.456.789-01', 'the nickname is stored with the CPF';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+do $$
+declare
+  rv record;
+begin
+  select * into rv from public.store_names_for_review() where cnpj = '57345678000195';
+  assert rv.households = 5, 'from 5 households on, the count';
+  assert rv.nicknames = '[]'::jsonb, 'a nickname of 4 households is not returned, even with the store in 5';
+end $$;
+select set_config('request.jwt.claim.sub', :'user_n6', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'VENDINHA DA ESQUINA' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n7', false) \gset
+insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
+update public.stores set name = 'Mercadinho do Tio' where cnpj = '57345678000195';
+select set_config('request.jwt.claim.sub', :'user_n1', false) \gset
+do $$
+declare
+  rv record;
+begin
+  select * into rv from public.store_names_for_review() where cnpj = '57345678000195';
+  assert rv.households = 7, 'in 7 households';
+  assert rv.nicknames = '[{"name": "Vendinha da Esquina", "households": 5}]'::jsonb,
+    'the nickname of 5 households (one with the CPF, one in capitals), as most wrote it; the one of a single household is not returned';
 end $$;
 reset role;
 set role authenticated;
@@ -14202,8 +15001,8 @@ begin
 end $$;
 reset role;
 delete from public.shared_prices where store_cnpj in ('44555666000122', '44555666000203', '33444555000111');
-delete from public.households where id in (:'hh_n1', :'hh_n2', :'hh_n3');
-delete from auth.users where id in (:'user_n1', :'user_n2', :'user_n3');
+delete from public.households where id in (:'hh_n1', :'hh_n2', :'hh_n3', :'hh_n4', :'hh_n5', :'hh_n6', :'hh_n7');
+delete from auth.users where id in (:'user_n1', :'user_n2', :'user_n3', :'user_n4', :'user_n5', :'user_n6', :'user_n7');
 do $$
 begin
   assert not exists (select 1 from public.moderators), 'the moderator goes with the account';
@@ -16141,6 +16940,335 @@ do $$
 begin
   assert not exists (select 1 from auth.users where id = '00000000-0000-0000-0000-0000000008a1'), 'the rollback left no test account';
   assert to_regclass('public.household_market_list') is not null, 'and the table is still there';
+end $$;
+
+-- ---------------------------------------------------------------------------
+\echo '• Mercado: o CPF do MEI sai do nome que a casa guarda (stores e receipt_reads), e o nome guardado e o padrão seguem como antes'
+-- Lia compra no mercadinho de um MEI cuja razão social traz o CPF, e lê as notas dele pelo QR code e pela foto.
+\set user_cpf1 '00000000-0000-0000-0000-00000000c9f1'
+reset role;
+insert into auth.users (id) values (:'user_cpf1');
+
+do $$
+declare
+  fn text;
+  who text;
+begin
+  -- A limpeza e os dois gatilhos não são de ninguém de fora: a casa grava o mercado, e o gatilho (do dono do banco)
+  -- chama a limpeza.
+  foreach fn in array array['public.name_without_cpf(text)', 'public.stores_clean_cpf()', 'public.receipt_reads_clean_cpf()'] loop
+    foreach who in array array['public', 'anon', 'authenticated'] loop
+      assert not has_function_privilege(who, fn, 'execute'), format('%s cannot execute %s', who, fn);
+    end loop;
+    assert (select proconfig from pg_proc where oid = fn::regprocedure) = array['search_path=""'], format('%s has an empty search_path', fn);
+  end loop;
+  assert (select prosecdef from pg_proc where oid = 'public.stores_clean_cpf()'::regprocedure)
+    and (select prosecdef from pg_proc where oid = 'public.receipt_reads_clean_cpf()'::regprocedure),
+    'the triggers run as the owner (the household cannot call the cleaning itself)';
+  assert (select provolatile = 'i' and proisstrict and not prosecdef from pg_proc where oid = 'public.name_without_cpf(text)'::regprocedure),
+    'the cleaning is immutable, strict and runs as whoever calls it';
+  assert not has_function_privilege('authenticated', 'public.shared_store_name(text, text)', 'execute'),
+    'shared_store_name keeps its privileges';
+  -- O gatilho novo roda antes do que guarda o nome da nota: os dois são "before", e a ordem é a do nome.
+  assert (select array_agg(t.tgname::text order by t.tgname) from pg_trigger t
+            where t.tgrelid = 'public.stores'::regclass and not t.tgisinternal)
+    = array['stores_clean_cpf', 'stores_keep_printed_name'], 'the cleaning runs first';
+  assert (select bool_and((t.tgtype & 2) <> 0 and (t.tgtype & 1) <> 0) from pg_trigger t
+            where t.tgrelid = 'public.stores'::regclass and not t.tgisinternal),
+    'both are before-row triggers';
+  assert exists (select 1 from pg_trigger t where t.tgrelid = 'public.receipt_reads'::regclass and t.tgname = 'receipt_reads_clean_cpf'),
+    'and receipt_reads has its own';
+end $$;
+
+-- Os casos que o app e as funções também conferem (src/domain/storeNameCpf.ts e o espelho): um teste do app falha
+-- se esta lista não for a de supabase/functions/_shared/storeNameCpf.cases.json.
+do $$
+declare
+  r record;
+  cnpj constant text := '66777888000199';
+begin
+  for r in select * from (values
+    -- storeNameCpf.cases.json: início
+    ('JOAO DA SILVA 12345678901', 'JOAO DA SILVA'),
+    ('MARIA DE SOUZA 123.456.789-01', 'MARIA DE SOUZA'),
+    ('12345678901 ANA LIMA', 'ANA LIMA'),
+    ('MERCADINHO DA ANA - CPF: 123.456.789-01', 'MERCADINHO DA ANA'),
+    ('JOSE  123456789-01  PEREIRA ME', 'JOSE PEREIRA ME'),
+    ('123.456.789-01', ''),
+    ('CPF 12345678901 -', ''),
+    ('(123.456.789-01)', ''),
+    ('cpf: 12345678901', ''),
+    ('ATACADAO 11222333000181', 'ATACADAO 11222333000181'),
+    ('ATACADAO 11.222.333/0001-81', 'ATACADAO 11.222.333/0001-81'),
+    ('ATACADAO 11 222 333 0001 81', 'ATACADAO 11 222 333 0001 81'),
+    ('LOJA 1234567890', 'LOJA 1234567890'),
+    ('LOJA 1234567890123', 'LOJA 1234567890123'),
+    ('LOJA (11) 98765-4321', 'LOJA (11) 98765-4321'),
+    ('JOSE PEREIRA 123.456.789.01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123 456 789 01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123456789 01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA CPF 123.456.789/01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123.456.789 - 01', 'JOSE PEREIRA'),
+    ('JOSE PEREIRA 123-456-789-01', 'JOSE PEREIRA'),
+    ('JOAO DA SILVA (12345678901)', 'JOAO DA SILVA'),
+    ('JOAO DA SILVA (CPF 123.456.789-01)', 'JOAO DA SILVA'),
+    ('JOAO DA SILVA [123.456.789-01] ME', 'JOAO DA SILVA ME'),
+    ('JOAO (FILIAL) 12345678901', 'JOAO (FILIAL)'),
+    ('JOAO CPF12345678901', 'JOAO'),
+    ('JOAOCPF 12345678901', 'JOAOCPF'),
+    ('JOÃOCPF 12345678901', 'JOÃOCPF'),
+    ('Zé da esquina CPF 12345678901', 'Zé da esquina'),
+    ('Mercearia São João cpf 123.456.789-01', 'Mercearia São João'),
+    ('JOÃO 12345678901 AÇOUGUE', 'JOÃO AÇOUGUE'),
+    ('Ç 12345678901', 'Ç'),
+    ('CPF/CNPJ 12345678901 MERCADO', 'CPF/CNPJ MERCADO'),
+    ('LOJA 123 456 789 12345678901 01', 'LOJA'),
+    ('JOAO 12345678901 E MARIA 98765432100', 'JOAO E MARIA'),
+    ('SUPER BOM ( )', 'SUPER BOM ( )'),
+    ('CNPJ 66777888000199', 'CNPJ 66777888000199'),
+    ('  SUPER   BOM LTDA.  ', '  SUPER   BOM LTDA.  '),
+    ('Mercado Bom', 'Mercado Bom'),
+    ('', ''),
+    ('   ', '   ')
+
+    -- storeNameCpf.cases.json: fim
+  ) as c (name, clean) loop
+    assert public.name_without_cpf(r.name) = r.clean,
+      format('%L is %L, not %L', r.name, r.clean, public.name_without_cpf(r.name));
+    assert public.name_without_cpf(r.clean) = r.clean, format('cleaning %L again changes nothing', r.clean);
+    -- A base comum: o mesmo nome, aparado e com até 120 letras; sem nome, o "CNPJ ...".
+    assert public.shared_store_name(r.name, cnpj) = coalesce(nullif(trim(r.clean), ''), 'CNPJ ' || cnpj),
+      format('shared_store_name(%L) is the same cleaning', r.name);
+  end loop;
+  assert public.name_without_cpf(null) is null, 'no name stays no name';
+  -- O que muda em shared_store_name: o segundo CPF que a primeira limpeza juntava também sai.
+  assert public.shared_store_name('LOJA 123 456 789 12345678901 01', cnpj) = 'LOJA', 'a CPF made of what was left also goes';
+  -- O resto dela é como era (os casos do bloco de 20261020120000 continuam valendo lá em cima).
+  assert public.shared_store_name(repeat('ABCDEFGHI ', 11) || '123.456.789-01 FIM', cnpj) = repeat('ABCDEFGHI ', 11) || 'FIM',
+    'the CPF still goes before the cut at 120 characters';
+  assert public.shared_store_name(null, cnpj) = 'CNPJ ' || cnpj, 'no name: the placeholder';
+end $$;
+
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_cpf1', false) \gset
+select set_config('test.cpf_house', (public.create_household('Casa da Lia', 'Lia')).id::text, false) \gset
+
+-- O mercado da nota, como a casa (o app) o grava pela API.
+do $$
+declare
+  s uuid;
+begin
+  insert into public.stores (name, cnpj) values ('JOAO DA SILVA 123.456.789-01', '90111222000101') returning id into s;
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = s)
+    = 'JOAO DA SILVA / - / nota', 'the store of the note is saved without the CPF';
+  perform set_config('test.cpf_store', s::text, false);
+
+  -- Sem nada além do CPF: o "CNPJ ..." que o app põe no mercado sem nome, ou, sem CNPJ, "Mercado".
+  insert into public.stores (name, cnpj) values ('CPF 123.456.789-01', '90111222000102') returning id into s;
+  assert (select name from public.stores where id = s) = 'CNPJ 90111222000102', 'only a CPF: the CNPJ placeholder';
+  insert into public.stores (name) values ('(123.456.789-01)') returning id into s;
+  assert (select name from public.stores where id = s) = 'Mercado', 'only a CPF and no CNPJ: "Mercado"';
+  -- O mercado digitado na revisão ("Criar"), sem CNPJ.
+  insert into public.stores (name) values ('Feira da Rosa CPF 98765432100') returning id into s;
+  assert (select name from public.stores where id = s) = 'Feira da Rosa', 'a typed store name loses the CPF too';
+  -- O nome sem CPF fica como veio, com os espaços dele.
+  insert into public.stores (name, address) values ('  Mercado  Bom ', 'Rua 12345678901') returning id into s;
+  assert (select name || '|' || address from public.stores where id = s) = '  Mercado  Bom |Rua 12345678901',
+    'a name without a CPF is not touched (nor is any other column)';
+  -- O nome em branco continua recusado: não vira "Mercado".
+  begin
+    insert into public.stores (name) values ('   ');
+    raise exception 'a blank name was accepted';
+  exception when check_violation then
+    null;
+  end;
+  begin
+    insert into public.stores (name) values (null);
+    raise exception 'a null name was accepted';
+  exception when not_null_violation then
+    null;
+  end;
+  -- O nome da nota não se grava direto, com CPF ou sem.
+  insert into public.stores (name, cnpj, printed_name) values ('Outro', '90111222000103', 'MARIA 12345678901') returning id into s;
+  assert (select printed_name from public.stores where id = s) is null, 'a new store has no printed name of its own';
+
+  -- A casa renomeia: o nome da nota guardado já vem sem CPF.
+  s := current_setting('test.cpf_store')::uuid;
+  update public.stores set name = 'Zé da esquina CPF 12345678901' where id = s;
+  assert (select name || ' / ' || printed_name || ' / ' || named_by from public.stores where id = s)
+    = 'Zé da esquina / JOAO DA SILVA / casa', 'a rename loses the CPF and keeps the printed name without it';
+  update public.stores set printed_name = 'Forjado 12345678901' where id = s;
+  assert (select printed_name from public.stores where id = s) = 'JOAO DA SILVA', 'the printed name is still not written directly';
+  -- Voltar ao nome da nota, digitado com o CPF: o gatilho do nome guardado já o recebe limpo e vê que é o da nota.
+  update public.stores set name = 'JOAO DA SILVA 123.456.789-01' where id = s;
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = s)
+    = 'JOAO DA SILVA / - / nota', 'going back to the note name, typed with the CPF, is going back to the note';
+end $$;
+
+-- O nome padrão do CNPJ (a Receita ou a moderação) segue igual: o nome da nota guardado é o limpo, e tirar o padrão
+-- devolve o mercado a ele.
+reset role;
+insert into public.store_names (cnpj, name, source, reviewed_at) values
+  ('90111222000104', 'Mercadinho do João', 'revisao', now()),
+  ('90111222000105', 'Feira do Zé', 'revisao', now())
+  on conflict (cnpj) do update set name = excluded.name, source = excluded.source, reviewed_at = excluded.reviewed_at;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'user_cpf1', false) \gset
+do $$
+declare
+  s uuid;
+begin
+  insert into public.stores (name, cnpj) values ('JOAO DA SILVA 12345678901', '90111222000104') returning id into s;
+  assert (select name || ' / ' || printed_name || ' / ' || named_by from public.stores where id = s)
+    = 'Mercadinho do João / JOAO DA SILVA / padrao', 'the standard name, with the note name kept without the CPF';
+  perform set_config('test.cpf_std', s::text, false);
+  insert into public.stores (name, cnpj) values ('CPF 12345678901', '90111222000105') returning id into s;
+  assert (select name || ' / ' || printed_name || ' / ' || named_by from public.stores where id = s)
+    = 'Feira do Zé / CNPJ 90111222000105 / padrao', 'a note with only a CPF is a note without a name';
+  perform set_config('test.cpf_std2', s::text, false);
+end $$;
+reset role;
+do $$
+begin
+  update public.store_names set name = null where cnpj in ('90111222000104', '90111222000105');
+  perform public.apply_store_name('90111222000104');
+  perform public.apply_store_name('90111222000105');
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_std')::uuid)
+    = 'JOAO DA SILVA / - / nota', 'without the standard name, back to the note name, without the CPF';
+  assert (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_std2')::uuid)
+    = 'CNPJ 90111222000105 / - / nota', 'or to the CNPJ placeholder';
+end $$;
+
+-- A leitura do servidor, como as funções a gravam (com a chave secreta).
+set role service_role;
+do $$
+declare
+  hh constant uuid := current_setting('test.cpf_house')::uuid;
+  r uuid;
+begin
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'qrcode', '90111222000101', 'JOAO DA SILVA 123.456.789-01', '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) = 'JOAO DA SILVA', 'the read keeps the name without the CPF';
+  update public.receipt_reads set store_name = 'MARIA CPF: 98765432100' where id = r;
+  assert (select store_name from public.receipt_reads where id = r) = 'MARIA', 'also on an update';
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'ai', '90111222000101', '123.456.789-01', '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) is null, 'only a CPF: no name';
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'ai', '90111222000101', 'DROGARIA SAO JOAO 12345678901', '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) = 'DROGARIA SAO JOAO', 'a pharmacy is still a pharmacy';
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines)
+    values (hh, 'ai', '90111222000101', null, '[]') returning id into r;
+  assert (select store_name from public.receipt_reads where id = r) is null, 'no name stays no name';
+  delete from public.receipt_reads where household_id = hh;
+end $$;
+reset role;
+
+-- A limpeza única: a migração aplicada de novo, sobre nomes com CPF gravados como antes dela (sem os gatilhos
+-- novos), e tudo desfeito no fim.
+begin;
+drop trigger stores_clean_cpf on public.stores;
+drop trigger receipt_reads_clean_cpf on public.receipt_reads;
+drop function public.stores_clean_cpf(), public.receipt_reads_clean_cpf(), public.name_without_cpf(text);
+do $$
+declare
+  hh constant uuid := current_setting('test.cpf_house')::uuid;
+  today constant date := (now() at time zone 'America/Sao_Paulo')::date;
+  s uuid;
+begin
+  -- Do jeito que o app de antes gravava: o nome da nota inteiro; renomeado pela casa, o nome da nota guardado.
+  insert into public.stores (household_id, name, cnpj) values (hh, 'JOAO DA SILVA 12345678901', '90111222000111') returning id into s;
+  perform set_config('test.cpf_old_nota', s::text, false);
+  insert into public.stores (household_id, name, cnpj) values (hh, 'MARIA 123.456.789-01', '90111222000112') returning id into s;
+  update public.stores set name = 'Mercadinho da Maria' where id = s;
+  perform set_config('test.cpf_old_casa', s::text, false);
+  -- A casa tinha tirado o CPF à mão: o nome da nota, limpo, fica igual ao nome.
+  insert into public.stores (household_id, name, cnpj) values (hh, 'ANA LIMA 12345678901', '90111222000113') returning id into s;
+  update public.stores set name = 'ANA LIMA' where id = s;
+  perform set_config('test.cpf_old_hand', s::text, false);
+  -- O mesmo, num CNPJ com outro nome padrão: a casa escolheu o da nota, e continua 'casa'.
+  insert into public.store_names (cnpj, name, source, reviewed_at) values ('90111222000114', 'Empório da Ana', 'revisao', now());
+  insert into public.stores (household_id, name, cnpj) values (hh, 'ANA LIMA 12345678901', '90111222000114') returning id into s;
+  update public.stores set name = 'ANA LIMA' where id = s;
+  perform set_config('test.cpf_old_hand_std', s::text, false);
+  -- Seguindo o nome padrão, com o nome da nota guardado.
+  insert into public.store_names (cnpj, name, source, reviewed_at) values ('90111222000115', 'Empório', 'revisao', now());
+  insert into public.stores (household_id, name, cnpj) values (hh, 'ANA 12345678901', '90111222000115') returning id into s;
+  perform set_config('test.cpf_old_std', s::text, false);
+  -- Só o CPF, com e sem CNPJ, e só o CPF no nome da nota guardado.
+  insert into public.stores (household_id, name, cnpj) values (hh, '12345678901', '90111222000116') returning id into s;
+  perform set_config('test.cpf_old_only', s::text, false);
+  insert into public.stores (household_id, name) values (hh, '123.456.789-01') returning id into s;
+  perform set_config('test.cpf_old_only_nocnpj', s::text, false);
+  insert into public.stores (household_id, name, cnpj) values (hh, '12345678901', '90111222000117') returning id into s;
+  update public.stores set name = 'Feira' where id = s;
+  perform set_config('test.cpf_old_only_printed', s::text, false);
+  -- Sem CPF: não muda.
+  insert into public.stores (household_id, name, cnpj) values (hh, 'SUPER  BOM LTDA', '90111222000118') returning id into s;
+  update public.stores set name = 'Super Bom' where id = s;
+  perform set_config('test.cpf_old_clean', s::text, false);
+
+  insert into public.receipt_reads (household_id, source, store_cnpj, store_name, lines) values
+    (hh, 'qrcode', '90111222000111', 'JOAO DA SILVA 12345678901', '[]'),
+    (hh, 'ai', '90111222000116', '12345678901', '[]'),
+    (hh, 'ai', '90111222000118', 'SUPER  BOM LTDA', '[]');
+
+  -- Na base comum, o que sobrava da limpeza de antes quando havia dois CPFs.
+  truncate public.shared_prices;
+  insert into public.shared_prices (store_cnpj, store_uf, store_name, item_key, unit, seen_on, unit_price, visible_on) values
+    ('90111222000111', '35', 'LOJA 123 456 789 01', 'ARROZ', 'un', today - 9, 20.00, today - 8),
+    ('90111222000118', '35', 'ATACADAO 11222333000181', 'CAFE', 'un', today - 9, 18.00, today - 8),
+    ('90111222000116', null, 'CNPJ 90111222000116', 'LEITE', 'un', today - 9, 4.00, today - 8);
+end $$;
+\ir ../../supabase/migrations/20261210002225_store_names_without_cpf.sql
+do $$
+declare
+  hh constant uuid := current_setting('test.cpf_house')::uuid;
+  today constant date := (now() at time zone 'America/Sao_Paulo')::date;
+  shown text;
+begin
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_nota')::uuid);
+  assert shown = 'JOAO DA SILVA / - / nota', 'the store of the note: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_casa')::uuid);
+  assert shown = 'Mercadinho da Maria / MARIA / casa', 'a store the household renamed keeps its name and the printed one without the CPF: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_hand')::uuid);
+  assert shown = 'ANA LIMA / - / nota', 'the printed name that became the name is the note name again: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_hand_std')::uuid);
+  assert shown = 'ANA LIMA / - / casa', 'with another standard name, the household chose the note name: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_std')::uuid);
+  assert shown = 'Empório / ANA / padrao', 'a store that follows the standard name keeps it: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_only')::uuid);
+  assert shown = 'CNPJ 90111222000116 / - / nota', 'only a CPF: the CNPJ placeholder: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_only_nocnpj')::uuid);
+  assert shown = 'Mercado / - / nota', 'only a CPF and no CNPJ: "Mercado": ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_only_printed')::uuid);
+  assert shown = 'Feira / CNPJ 90111222000117 / casa', 'a printed name with only a CPF: the note had no name: ' || shown;
+  shown := (select name || ' / ' || coalesce(printed_name, '-') || ' / ' || named_by from public.stores where id = current_setting('test.cpf_old_clean')::uuid);
+  assert shown = 'Super Bom / SUPER  BOM LTDA / casa', 'a store without a CPF is not touched: ' || shown;
+  assert not exists (
+    select 1 from public.stores s
+      where s.household_id = hh
+        and (s.name ~ '(^|[^0-9])[0-9]{3}[.]?[0-9]{3}[.]?[0-9]{3}-?[0-9]{2}([^0-9]|$)'
+          or s.printed_name ~ '(^|[^0-9])[0-9]{3}[.]?[0-9]{3}[.]?[0-9]{3}-?[0-9]{2}([^0-9]|$)')
+  ), 'no CPF left in the stores';
+
+  assert (select array_agg(coalesce(store_name, '-') order by store_cnpj) from public.receipt_reads where household_id = hh)
+    = array['JOAO DA SILVA', '-', 'SUPER  BOM LTDA'], 'the reads lose the CPF too, and only a CPF is no name';
+
+  assert (select array_agg(store_name || ' | ' || visible_on order by item_key) from public.shared_prices)
+    = array['LOJA | ' || (today - 8), 'ATACADAO 11222333000181 | ' || (today - 8), 'CNPJ 90111222000116 | ' || (today - 8)],
+    'the shared base loses the CPF that the first cleaning left, and nothing else changes';
+
+  assert (select array_agg(t.tgname::text order by t.tgname) from pg_trigger t
+            where t.tgrelid = 'public.stores'::regclass and not t.tgisinternal and t.tgenabled = 'O')
+    = array['stores_clean_cpf', 'stores_keep_printed_name'], 'the printed name trigger is enabled again';
+end $$;
+rollback;
+
+do $$
+begin
+  assert exists (select 1 from pg_trigger where tgname = 'stores_clean_cpf'), 'the rollback brought the triggers back';
+  assert not exists (select 1 from public.stores where cnpj = '90111222000111'), 'and left none of the old stores';
 end $$;
 
 \echo 'OK — todos os testes do banco passaram'

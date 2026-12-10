@@ -65,7 +65,7 @@ describe('termos de uso', () => {
   });
 
   it('os preços compartilhados: o tamanho da embalagem lido na descrição vai; quanto você levou e o que você responde, não', () => {
-    expect(TERMS_VERSION).toBe('2026-11-24');
+    expect(TERMS_VERSION >= '2026-11-24').toBe(true);
     const prices = section('Preços compartilhados');
     expect(prices).toContain('o tamanho da embalagem que o app leu na descrição (só na nota lida pelo QR code, quando ela diz, como "5 kg" ou "12 x 350 ml")');
     expect(prices).toContain('a quantidade que você levou');
@@ -73,7 +73,7 @@ describe('termos de uso', () => {
   });
 
   it('a marca mais barata: a base também compara as marcas do item sem marca, por kg ou litro, e a de fora é "outra marca"', () => {
-    expect(TERMS_VERSION).toBe('2026-11-24');
+    expect(TERMS_VERSION >= '2026-11-24').toBe(true);
     const prices = section('Preços compartilhados');
     expect(prices).toContain('No item sem marca da lista, com o mercado escolhido e no "Onde comprar"');
     expect(prices).toContain('por kg ou por litro');
@@ -233,7 +233,8 @@ describe('termos de uso', () => {
     expect(names).toContain('Quando a empresa tem nome fantasia, ele vira o nome padrão');
     expect(names).toContain('quem mantém o Kotii escolhe o nome');
     expect(names).toContain('Do cadastro de MEI, de empresário individual e dos outros cadastros de pessoa, o app não guarda nada');
-    expect(names).toContain('os nomes que as casas deram a ele, com quantas casas deram cada nome. Não vê quais casas são.');
+    expect(names).toContain('Em quantas casas o mercado aparece, só vê quando são 5 ou mais');
+    expect(names).toContain('só vê os que 5 casas ou mais deram, com quantas casas deram cada nome. Não vê quais casas são.');
     expect(names).toContain('O nome que a sua casa der a um mercado vale para ela acima do nome padrão');
   });
 
@@ -241,7 +242,7 @@ describe('termos de uso', () => {
     // O que se compartilha entre casas e quem vê mudou (toda casa vê toda a base do estado, e as descrições chegam ao
     // app de quem procura): o aceite é o da mesma data do texto.
     expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
-    expect(TERMS_VERSION).toBe('2026-11-24');
+    expect(TERMS_VERSION >= '2026-11-24').toBe(true);
     expect(termsNotice(['2026-11-14'])).toBe('mudou');
     expect(termsNotice(['2026-11-24'])).toBeNull();
   });
@@ -261,19 +262,58 @@ describe('termos de uso', () => {
   it('os prazos de troca da casa são dado guardado, mas não mudam o que é compartilhado nem o que vai para a IA', () => {
     // A mesma data de excluir produto e da lista aberta de preços (2026-11-24, o dia do merge): as frases saem juntas.
     // Os prazos de troca, sozinhos, não trariam o aviso de volta; quem traz é a lista aberta.
-    expect(TERMS_VERSION).toBe('2026-11-24');
+    expect(TERMS_VERSION >= '2026-11-24').toBe(true);
     expect(termsNotice([TERMS_ACCEPT_VERSION])).toBeNull();
     const stored = section('O que o app guarda e para quê');
     expect(stored).toContain('despensa (com o que foi para o congelador), cardápio, os prazos de troca dos itens da casa (escova de dente, refil do filtro…), tarefas e pontos');
   });
 
   it('excluir o produto que não está em nenhuma nota é uma mudança de texto: a versão muda, e o aceite que volta o aviso é o da lista aberta', () => {
-    expect(TERMS_VERSION).toBe('2026-11-24');
+    expect(TERMS_VERSION >= '2026-11-24').toBe(true);
     // Excluir produto, sozinho, não traria o aviso de volta: o aceite de 2026-11-24 é o da lista aberta de preços.
     expect(termsNotice(['2026-11-24'])).toBeNull();
     const erase = section('Apagar dados e sair');
     expect(erase).toContain('gás, água e ração, e os produtos que não estão em nenhuma nota.');
     expect(erase).toContain('e os produtos que estão em alguma nota, os mercados e os históricos');
+  });
+
+  it('guardar menos (08/12/2026) é mudança de texto: a versão muda, e o aviso não volta', () => {
+    // As fotos das notas saem logo depois da leitura, o CPF sai do nome do mercado, as idas ao mercado expiram e o painel e a
+    // moderação não mostram números de menos de 5 casas: o app passa a guardar e a mostrar menos, nada novo.
+    expect(TERMS_VERSION >= '2026-12-08').toBe(true);
+    expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
+    expect(termsNotice(['2026-11-24'])).toBeNull();
+    const stored = section('O que o app guarda e para quê');
+    expect(stored).toContain('o nome do mercado sem o CPF que a nota de um microempreendedor às vezes traz nele');
+    expect(stored).toContain('A foto de uma nota fiscal sai de lá logo depois que a IA a lê: a nota não guarda foto.');
+    expect(stored).toContain('qualquer outro número que vem de menos de 5 casas ou pessoas aparece para ele só como “menos de 5”');
+    // Os totais da base ficam exatos de propósito (app_dashboard): os termos não prometem esconder esses.
+    expect(stored).toContain('Ficam exatos só os totais da base (quantas contas e casas existem, quantas são novas, também por dia, quantas pessoas abriram o app em cada dia e nos últimos dias e quantas mensagens o Nuke recebeu em cada dia)');
+    const ai = section('Inteligência artificial');
+    expect(ai).toContain('a de uma nota fiscal é apagada logo depois da leitura, e o rascunho fica só com o que a IA leu)');
+    expect(ai).not.toContain('enquanto a nota é rascunho');
+    expect(ai).not.toContain('(a foto fica guardada)');
+    const reminders = section('Avisos');
+    expect(reminders).toContain('Não há histórico de idas: uma vez por dia, o servidor apaga sozinho a ida que já passou de 7 dias');
+    expect(reminders).toContain('A ida fica no máximo uns 8 dias, e o registro, uns 2.');
+    expect(section('Apagar dados e sair')).not.toContain('idas ao mercado');
+  });
+
+  it('o PDF do exame (09/12/2026): guardado como as fotos e lido pela IA como elas; a versão muda, e o aviso não volta', () => {
+    // O exame já mandava o laudo (em foto) à IA e o guardava: o PDF é o mesmo documento em outro formato. O texto diz que
+    // o PDF vai inteiro ao modelo: a função trava o leitor do próprio modelo, nunca o OCR de um terceiro.
+    expect(TERMS_VERSION).toBe('2026-12-09');
+    expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
+    expect(termsNotice(['2026-11-24'])).toBeNull();
+    expect(section('O que o app guarda e para quê')).toContain(
+      'As fotos, e o PDF que a casa anexa a um exame, ficam num armazenamento privado da casa.',
+    );
+    const ai = section('Inteligência artificial');
+    expect(ai).toContain('de um exame (ou o PDF do exame)');
+    expect(ai).toContain('Nesses casos a foto (ou o PDF), ou a sua mensagem, é enviada a um provedor de IA');
+    expect(ai).toContain('o PDF vai inteiro a esse modelo, sem passar por outro leitor de PDF.');
+    expect(ai).not.toContain('leitor de PDF dela');
+    expect(ai).toContain('(a foto ou o PDF de um exame, e a foto de uma ficha de treino ou de um plano de dieta, ficam guardados;');
   });
 
   it('manda a pessoa para Configurações (a aba "Ajustes"), não mais para a aba Família, que deixou de existir', () => {

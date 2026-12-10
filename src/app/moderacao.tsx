@@ -14,6 +14,7 @@ import {
   MODERATION_EMPTY,
   MODERATION_NAME_LABEL,
   MODERATION_ONLY,
+  MODERATION_SMALL_COUNTS,
   nicknamesLine,
   receitaLine,
   REVIEW_GROUP_LABELS,
@@ -36,7 +37,8 @@ const GROUPS: ReviewGroup[] = ['revisar', 'consultando', 'decididos'];
 /**
  * Nomes dos mercados, só para a moderação (a entrada fica em Configurações): os CNPJs dos mercados das casas, em
  * três abas. Em cada um, o que as notas, a Receita e as casas dizem dele, e o nome padrão a escolher. O banco
- * confere a moderação de novo a cada chamada.
+ * confere a moderação de novo a cada chamada. Abaixo de 5 casas, nem o número de casas nem os apelidos que elas
+ * deram (domain/storeModeration, REVIEW_MIN_HOUSEHOLDS).
  */
 export default function StoreNamesModerationScreen() {
   const moderator = useIsModerator();
@@ -77,6 +79,7 @@ export default function StoreNamesModerationScreen() {
   return (
     <Screen refreshing={review.isRefetching} onRefresh={() => void review.refetch()}>
       <Text variant="muted">{MODERATION_ABOUT}</Text>
+      <Text variant="muted">{MODERATION_SMALL_COUNTS}</Text>
       <Segmented
         options={GROUPS.map((value) => ({ value, label: `${REVIEW_GROUP_LABELS[value]} (${counts[value]})` }))}
         value={group}

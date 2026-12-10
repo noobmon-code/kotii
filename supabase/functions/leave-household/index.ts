@@ -1,7 +1,8 @@
 // POST { householdId, deleteIfLast?: boolean } -> { status: 'left' | 'deleted' }
 //                                               | 409 { code: 'last_member' }
 //                                               | 404 { code: 'not_member' }
-// POST { drain: true } -> { done, failed }   (pg_cron, de hora em hora,
+// POST { drain: true } -> { done, failed, photos_removed, photos_failed }
+//                                             (pg_cron, de hora em hora,
 //                                               com o segredo x-cleanup-secret)
 //
 // Tira quem chamou da casa que ela confirmou. A regra fica em
@@ -12,6 +13,12 @@
 // fila com a service role, que o app não tem, a cada saída e no modo drain,
 // chamado pelo agendamento. O drain só limpa casas que já foram apagadas, e
 // só roda com o segredo do agendamento (cleanup_cron_secret, no Vault).
+// O drain também apaga as fotos do bucket "receipts" com mais de uma hora
+// (receipt_photos_to_forget): nenhuma nota guarda foto (receipts_forget_photos)
+// e a parse-receipt apaga as fotos logo depois de baixá-las para a leitura,
+// então aqui só sai o que ficou para trás. O agendamento chama quando há casa
+// na fila ou foto assim; a falha de uma limpeza não segura a outra, e o log só
+// leva as contas.
 // A plataforma não confere o token (verify_jwt = false: o agendamento não
 // manda chave do Supabase); quem confere é a função, a pessoa pelo token dela
 // (auth.getUser) e o agendamento pelo segredo.
@@ -20,7 +27,7 @@ import { createClient } from '@supabase/supabase-js';
 
 import { publishableKey, secretKey } from '../_shared/apiKeys.ts';
 import { ALLOWED_HEADERS, callerHeaders } from '../_shared/caller.ts';
-import { drainHouseholdFiles } from '../_shared/householdFiles.ts';
+import { drainHouseholdFiles, forgetReadReceiptPhotos } from '../_shared/householdFiles.ts';
 import { sameSecret } from '../_shared/secret.ts';
 
 const CORS = {
@@ -56,7 +63,15 @@ Deno.serve(async (req) => {
       console.error('cleanup queue failed', err);
       return null;
     });
-    return result ? json({ done: result.done.length, failed: result.failed.length }) : json({ error: 'Falhou.' }, 500);
+    // As fotos das notas já lidas: também quando a fila das casas falhou. Do erro, só o código (nada de caminho).
+    const photos = await forgetReadReceiptPhotos(admin).catch((err: { code?: unknown }) => {
+      console.error('receipt photo sweep failed', typeof err?.code === 'string' ? err.code : 'no code');
+      return null;
+    });
+    if (photos?.removed) console.log(`receipt photo sweep: ${photos.removed} removed`);
+    return result
+      ? json({ done: result.done.length, failed: result.failed.length, photos_removed: photos?.removed ?? 0, photos_failed: photos?.failed ?? 0 })
+      : json({ error: 'Falhou.' }, 500);
   }
 
   const asUser = createClient(url, publishableKey(), {

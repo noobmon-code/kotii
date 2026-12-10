@@ -8,6 +8,24 @@ export function notify(title: string, message?: string) {
 }
 
 /**
+ * No navegador, o aviso só aparece com a aba do Kotii à vista: um alert pedido por uma aba escondida (atrás da aba
+ * que ela mesma abriu, como a do PDF) fica esperando sem ninguém ver, e a pessoa segue olhando a outra aba. Escondida,
+ * a aba avisa quando voltar a aparecer. Fora do navegador, avisa já.
+ */
+export function notifyWhenVisible(title: string, message?: string) {
+  if (Platform.OS !== 'web' || typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+    notify(title, message);
+    return;
+  }
+  const show = () => {
+    if (document.visibilityState === 'hidden') return;
+    document.removeEventListener('visibilitychange', show);
+    notify(title, message);
+  };
+  document.addEventListener('visibilitychange', show);
+}
+
+/**
  * Roda no quadro seguinte ao que o React acabou de desenhar e, na web, só depois de esse quadro ser pintado: o
  * alert e o confirm do navegador travam a página como ela estava pintada, e o navegador pode ainda não ter pintado
  * o que o React acabou de desenhar (a tela de antes continuaria na frente do aviso).
