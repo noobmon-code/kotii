@@ -75,5 +75,7 @@ export const PDF_UPLOAD_FAILED_TITLE = 'Não foi possível enviar o PDF';
 export const PDF_PICK_FAILED_TITLE = 'Não foi possível abrir o arquivo';
 export const PDF_OPEN_FAILED_TITLE = 'Não deu para abrir o PDF';
 export const PDF_OPEN_FAILED = 'Confira a internet e tente de novo.';
+/** Quanto a assinatura de uma URL nova espera antes de desistir (com a aba do PDF aberta em branco, no navegador). */
+export const PDF_SIGN_TIMEOUT_MS = 15_000;
 /** No navegador, a aba do PDF não abriu: ele bloqueou a janela. */
 export const PDF_TAB_BLOCKED = 'O navegador não deixou abrir outra aba. Permita janelas do Kotii e toque de novo.';

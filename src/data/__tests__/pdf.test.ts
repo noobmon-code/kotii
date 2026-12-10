@@ -22,8 +22,8 @@ jest.mock('@/lib/supabase', () => ({
 const mockGetDocument = jest.fn(async (_options: unknown): Promise<unknown> => ({ canceled: true, assets: null }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: (options: unknown) => mockGetDocument(options) }));
 
-// O arquivo copiado para o cache, no aparelho: só o tamanho (0 quando não dá para ler).
-let mockDeviceSize = 0;
+// O arquivo copiado para o cache, no aparelho: só o tamanho (null, ou 0 nos tipos, quando não dá para ler).
+let mockDeviceSize: number | null = 0;
 const mockDeviceFile = jest.fn((uri: string) => ({ uri, size: mockDeviceSize }));
 jest.mock('expo-file-system', () => ({
   File: function DeviceFile(this: unknown, uri: string) {
@@ -118,6 +118,9 @@ describe('enviar o PDF', () => {
     expect(knownPdfSize({ ...picked, size: null })).toBe(5000);
     mockDeviceSize = 0;
     expect(knownPdfSize({ ...picked, size: null })).toBeNull();
+    mockDeviceSize = null;
+    expect(knownPdfSize({ ...picked, size: null })).toBeNull();
+    mockDeviceSize = 0;
     mockDeviceFile.mockImplementationOnce(() => {
       throw new Error('sem acesso');
     });

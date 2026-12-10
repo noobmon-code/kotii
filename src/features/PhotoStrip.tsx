@@ -12,6 +12,7 @@ import {
   PDF_MENU_TITLE,
   PDF_OPEN_FAILED,
   PDF_OPEN_FAILED_TITLE,
+  PDF_SIGN_TIMEOUT_MS,
   PDF_TAB_BLOCKED,
   PDF_TILE_HINT,
   PDF_TILE_HINT_REMOVABLE,
@@ -22,7 +23,7 @@ import {
 } from '@/domain/pdfFiles';
 import { openDocument, openDocumentTab } from '@/lib/openLink';
 import { ActionSheet } from '@/ui/ActionSheet';
-import { notify } from '@/ui/dialogs';
+import { notify, notifyWhenVisible } from '@/ui/dialogs';
 import { Icon, IconButton, Row, Text } from '@/ui/primitives';
 import { SheetModal } from '@/ui/SheetModal';
 import { radius, space, useColors } from '@/ui/theme';
@@ -44,6 +45,23 @@ function usePhotoUrl(bucket: string, path: string | null, { keepFresh = false }:
     // com a tela aberta, como venceria só com o staleTime (que só volta a buscar ao montar, focar ou reconectar).
     refetchInterval: keepFresh ? URL_STALE_MS : false,
     queryFn: async () => signedImageUrl(bucket, path!),
+  });
+}
+
+/** A promessa, ou null se ela não responder em `ms` (o que ela der depois é ignorado). */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
   });
 }
 
@@ -91,15 +109,25 @@ export function PhotoStrip({
     }
     // A URL já veio com a miniatura. Só vale a que foi assinada de fato e há menos de 8 minutos (ela vence em 10);
     // senão, assina de novo agora, sem o cache: uma assinatura que falhou fica guardada como null e não pode
-    // responder ao "tente de novo".
+    // responder ao "tente de novo". A assinatura vai mesmo sem internet (networkMode 'always': falha na hora, em vez
+    // de esperar parada a conexão e a aba do Kotii voltar à vista) e tem um tempo para responder, para a aba aberta
+    // em branco não ficar esperando.
     const url =
       validUrl(queryClient.getQueryState<string | null>(key)) ??
-      (await queryClient
-        .fetchQuery({ queryKey: key, queryFn: () => signedImageUrl(bucket, path), staleTime: 0 })
-        .catch(() => null));
+      (await within(
+        queryClient.fetchQuery({
+          queryKey: key,
+          queryFn: () => signedImageUrl(bucket, path),
+          staleTime: 0,
+          networkMode: 'always',
+        }),
+        PDF_SIGN_TIMEOUT_MS,
+      ));
     if (tab) {
+      if (url && tab.show(url)) return;
+      // A aba em branco sai (o show que falha já a fechou), e o aviso espera a aba do Kotii voltar à frente.
       if (!url) tab.close();
-      if (!url || !tab.show(url)) notify(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
+      notifyWhenVisible(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
       return;
     }
     if (!url || !(await openDocument(url))) notify(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);

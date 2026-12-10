@@ -43,9 +43,9 @@ export function knownPdfSize(pdf: PickedPdf): number | null {
   if (pdf.file) return pdf.file.size;
   if (Platform.OS === 'web') return null;
   try {
-    // 0 quando o arquivo não existe ou não pode ser lido: não é um tamanho.
-    const size = new DeviceFile(pdf.uri).size;
-    return size > 0 ? size : null;
+    // Sem arquivo, ou sem como lê-lo, o módulo nativo dá null (os tipos dizem 0): nenhum dos dois é um tamanho.
+    const size: number | null = new DeviceFile(pdf.uri).size;
+    return typeof size === 'number' && size > 0 ? size : null;
   } catch {
     return null;
   }

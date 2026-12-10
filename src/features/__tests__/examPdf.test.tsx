@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 import { Platform } from 'react-native';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -17,6 +17,7 @@ import {
   PDF_NOT_READY,
   PDF_OPEN_FAILED,
   PDF_OPEN_FAILED_TITLE,
+  PDF_SIGN_TIMEOUT_MS,
   PDF_TAB_BLOCKED,
   PDF_TILE_LABEL,
   PDF_UPLOAD_FAILED_TITLE,
@@ -25,7 +26,7 @@ import {
 import { PhotoStrip } from '@/features/PhotoStrip';
 import { openDocument, openDocumentTab, type DocumentTab } from '@/lib/openLink';
 import { ActionSheet, type SheetAction } from '@/ui/ActionSheet';
-import { askYesNo, notify } from '@/ui/dialogs';
+import { askYesNo, notify, notifyWhenVisible } from '@/ui/dialogs';
 import { SheetModal } from '@/ui/SheetModal';
 
 // O laudo do exame em PDF: a opção no menu de fotos do exame, o envio, a leitura com IA que vem junto, a casinha do
@@ -99,6 +100,7 @@ jest.mock('@/lib/openLink', () => ({
 jest.mock('@/ui/dialogs', () => ({
   askYesNo: jest.fn(async () => false),
   notify: jest.fn(),
+  notifyWhenVisible: jest.fn(),
   confirmAction: jest.fn(),
 }));
 jest.mock('@/ui/Backdrop', () => ({ Backdrop: () => null }));
@@ -115,6 +117,7 @@ beforeEach(() => {
   notifyManager.setScheduler(queueMicrotask);
   jest.mocked(askYesNo).mockClear();
   jest.mocked(notify).mockClear();
+  jest.mocked(notifyWhenVisible).mockClear();
   jest.mocked(openDocument).mockClear();
   jest.mocked(openDocumentTab).mockReset();
   jest.mocked(uploadPdf).mockClear();
@@ -322,9 +325,55 @@ describe('a casinha do PDF na faixa', () => {
         await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
         expect(tab.close).toHaveBeenCalled();
         expect(tab.show).not.toHaveBeenCalled();
-        expect(notify).toHaveBeenLastCalledWith(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
+        // O aviso espera a aba do Kotii voltar à frente: com a aba em branco na frente, ninguém o veria.
+        expect(notifyWhenVisible).toHaveBeenLastCalledWith(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
         expect(openDocument).not.toHaveBeenCalled();
       } finally {
+        replaced.restore();
+      }
+    });
+
+    it('sem internet, a assinatura vai assim mesmo (e falha na hora): a aba em branco não fica esperando a conexão', async () => {
+      await render(<PhotoStrip bucket="health" paths={['h1/laudo.pdf']} />);
+      await act(async () => undefined);
+      const replaced = jest.replaceProperty(Platform, 'OS', 'web');
+      onlineManager.setOnline(false);
+      try {
+        client.setQueryData(['photoUrl', 'health', 'h1/laudo.pdf'], null);
+        const tab = fakeTab();
+        jest.mocked(openDocumentTab).mockReturnValueOnce(tab);
+        jest.mocked(signedImageUrl).mockClear();
+        jest.mocked(signedImageUrl).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+        expect(signedImageUrl).toHaveBeenCalledWith('health', 'h1/laudo.pdf');
+        expect(tab.close).toHaveBeenCalled();
+        expect(notifyWhenVisible).toHaveBeenLastCalledWith(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
+      } finally {
+        onlineManager.setOnline(true);
+        replaced.restore();
+      }
+    });
+
+    it('a assinatura que não responde em 15 s fecha a aba em branco e avisa', async () => {
+      await render(<PhotoStrip bucket="health" paths={['h1/laudo.pdf']} />);
+      await act(async () => undefined);
+      const replaced = jest.replaceProperty(Platform, 'OS', 'web');
+      jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+      try {
+        client.setQueryData(['photoUrl', 'health', 'h1/laudo.pdf'], null);
+        const tab = fakeTab();
+        jest.mocked(openDocumentTab).mockReturnValueOnce(tab);
+        jest.mocked(signedImageUrl).mockReturnValueOnce(new Promise<string | null>(() => undefined));
+        await act(async () => labelled(PDF_TILE_LABEL)[0].props.onPress());
+        expect(tab.close).not.toHaveBeenCalled();
+        await act(async () => {
+          jest.advanceTimersByTime(PDF_SIGN_TIMEOUT_MS);
+        });
+        expect(tab.close).toHaveBeenCalled();
+        expect(tab.show).not.toHaveBeenCalled();
+        expect(notifyWhenVisible).toHaveBeenLastCalledWith(PDF_OPEN_FAILED_TITLE, PDF_OPEN_FAILED);
+      } finally {
+        jest.useRealTimers();
         replaced.restore();
       }
     });
