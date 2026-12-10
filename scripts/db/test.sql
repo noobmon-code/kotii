@@ -1480,7 +1480,7 @@ begin
   assert (select file_size_limit from storage.buckets where id = 'documents') = 5 * 1024 * 1024, 'buckets have a size limit';
   assert (select allowed_mime_types from storage.buckets where id = 'documents') = array['image/jpeg', 'image/png', 'image/webp'], 'buckets only take photos';
   assert (select allowed_mime_types from storage.buckets where id = 'receipts') = array['image/jpeg', 'image/png', 'image/webp'], 'receipts only take photos';
-  -- O exame aceita o laudo em PDF (20261209120000_health_pdf.sql), com até 10 MB.
+  -- O exame aceita o laudo em PDF (20261210003156_health_pdf.sql), com até 10 MB.
   assert (select allowed_mime_types from storage.buckets where id = 'health')
     = array['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], 'health files take photos and PDF';
   assert (select file_size_limit from storage.buckets where id = 'health') = 10 * 1024 * 1024, 'health files take up to 10 MB';
@@ -3291,7 +3291,7 @@ reset role;
 
 -- ---------------------------------------------------------------------------
 \echo '• fotos das notas: nenhuma nota guarda foto, e a varredura apaga as que sobraram no bucket'
--- 20261208130000_receipt_photos_forgotten.sql. Numa transação desfeita no fim: a casa, as notas, os arquivos, os
+-- 20261210002115_receipt_photos_forgotten.sql. Numa transação desfeita no fim: a casa, as notas, os arquivos, os
 -- segredos do Vault e a migração aplicada de novo não ficam para os blocos seguintes. O resto deste arquivo
 -- confirma notas (com a leitura do servidor, que compartilha preço) com este gatilho no lugar: confirm_receipt e
 -- receipts_share_prices seguem valendo com ele.
@@ -3461,7 +3461,7 @@ begin
   perform set_config('test.fotos_shared_before', (select count(*) from public.shared_prices)::text, true);
   perform set_config('test.fotos_drafts_before', (select count(*) from public.receipts where status = 'draft')::text, true);
 end $$;
-\ir ../../supabase/migrations/20261208130000_receipt_photos_forgotten.sql
+\ir ../../supabase/migrations/20261210002115_receipt_photos_forgotten.sql
 do $$
 begin
   assert not exists (select 1 from public.receipts where image_path is not null or cardinality(extra_image_paths) > 0),
@@ -11022,7 +11022,7 @@ create function cron.unschedule(text) returns boolean language sql
 -- Um agendamento antigo com o mesmo nome (uma aplicação anterior) é trocado; o nome é único, e duplicar seria um erro.
 insert into cron.job (jobname, schedule, command) values ('market-trips-cleanup', '0 0 * * *', 'select 1');
 drop function public.forget_old_market_trips();
-\ir ../../supabase/migrations/20261208130200_market_trips_forgotten.sql
+\ir ../../supabase/migrations/20261210002307_market_trips_forgotten.sql
 do $$
 begin
   assert (select count(*) from cron.job where jobname = 'market-trips-cleanup') = 1, 'one job';
@@ -11030,7 +11030,7 @@ begin
     'every day at 4:57 UTC, calling the cleanup';
 end $$;
 drop function public.forget_old_market_trips();
-\ir ../../supabase/migrations/20261208130200_market_trips_forgotten.sql
+\ir ../../supabase/migrations/20261210002307_market_trips_forgotten.sql
 do $$
 declare
   who text;
@@ -13497,7 +13497,7 @@ begin
       f || ' is immutable, runs as the caller, with a fixed search_path';
   end loop;
 
-  -- A regra do mínimo (20261208130300_app_dashboard_small_counts): o número sai quando é zero ou quando vem de pelo
+  -- A regra do mínimo (20261210002436_app_dashboard_small_counts): o número sai quando é zero ou quando vem de pelo
   -- menos 5 casas ou pessoas; senão, null. O grupo pode ser outro que o número (fichas de N casas, mensagens de N
   -- casas).
   assert public.app_shown_count(0, 0, 5) = 0, 'zero stays zero';
@@ -14178,7 +14178,7 @@ end $$;
 
 -- O uso guardado de um dia sai pelas casas que já tinham usado naquele dia (guardadas na foto dele), não pelas do mês
 -- agora: com 6 casas no Nuke deste mês, a véspera em que só 1 casa tinha usado continua escondida, e um dia guardado
--- antes de 20261208130300 (sem as casas) também.
+-- antes de 20261210002436 (sem as casas) também.
 reset role;
 insert into public.app_daily_stats (day, accounts, active_users, households, ai_month, ai_month_households, backfilled)
 values
@@ -14818,7 +14818,7 @@ begin
 end $$;
 
 -- A moderação vê o nome da nota e os apelidos sem CPF, e os nomes padrão das outras lojas da mesma empresa. O
--- gatilho stores_clean_cpf (20261208130100) já tira o CPF ao gravar; sem ele, os nomes ficam gravados com o CPF,
+-- gatilho stores_clean_cpf (20261210002225) já tira o CPF ao gravar; sem ele, os nomes ficam gravados com o CPF,
 -- como antes daquela migração, e é a própria lista que tem de tirar.
 alter table public.stores disable trigger stores_clean_cpf;
 set role authenticated;
@@ -14855,7 +14855,7 @@ begin
 end $$;
 reset role;
 
--- Poucas casas (decisão do dono em 08/12/2026, 20261208130400_store_review_small_counts.sql): abaixo de 5 casas, a
+-- Poucas casas (decisão do dono em 08/12/2026, 20261210003145_store_review_small_counts.sql): abaixo de 5 casas, a
 -- moderação não vê quantas são, nem o apelido que menos de 5 casas deram. Um mercado em 4 casas, depois em 5, 6 e
 -- 7; o mesmo apelido dado por 3 casas, por uma quarta com o CPF no nome (o mesmo texto que a moderação vê) e por
 -- uma quinta em maiúsculas; e outro dado por uma casa só.
@@ -14906,7 +14906,7 @@ begin
 end $$;
 select set_config('request.jwt.claim.sub', :'user_n5', false) \gset
 insert into public.stores (name, cnpj, address) values ('MERCADINHO BOA VISTA LTDA', '57345678000195', 'Rua das Flores, 12');
--- O apelido gravado com o CPF, como antes de 20261208130100 (sem o gatilho que hoje o tira): quem o tira é a lista.
+-- O apelido gravado com o CPF, como antes de 20261210002225 (sem o gatilho que hoje o tira): quem o tira é a lista.
 reset role;
 alter table public.stores disable trigger stores_clean_cpf;
 set role authenticated;
@@ -17220,7 +17220,7 @@ begin
     ('90111222000118', '35', 'ATACADAO 11222333000181', 'CAFE', 'un', today - 9, 18.00, today - 8),
     ('90111222000116', null, 'CNPJ 90111222000116', 'LEITE', 'un', today - 9, 4.00, today - 8);
 end $$;
-\ir ../../supabase/migrations/20261208130100_store_names_without_cpf.sql
+\ir ../../supabase/migrations/20261210002225_store_names_without_cpf.sql
 do $$
 declare
   hh constant uuid := current_setting('test.cpf_house')::uuid;

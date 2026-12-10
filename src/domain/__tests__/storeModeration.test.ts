@@ -120,7 +120,7 @@ describe('as poucas casas (decisão do dono em 08/12/2026)', () => {
       .map((name) => ({ name, sql: readFileSync(join(dir, name), 'utf8') }));
     const created = /create\s+(or\s+replace\s+)?function\s+public\.store_names_for_review\s*\(/i;
     const newest = sources.filter((source) => created.test(source.sql)).at(-1)!;
-    expect(newest.name).toBe('20261208130400_store_review_small_counts.sql');
+    expect(newest.name).toBe('20261210003145_store_review_small_counts.sql');
     const start = newest.sql.search(created);
     const body = newest.sql.slice(start, newest.sql.indexOf('$$;', start));
     // As duas contagens de casas (o número e cada apelido) passam pelo mínimo; a contagem de antes, sem ele, não volta.

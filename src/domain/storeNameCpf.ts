@@ -1,7 +1,7 @@
 // O CPF no nome do mercado. A razão social do MEI aberto antes de 2019 é o nome completo mais o CPF, e é assim que
 // ela sai impressa na nota ("JOAO DA SILVA 12345678901"). O banco não guarda o CPF: os gatilhos de stores e de
 // receipt_reads o tiram com public.name_without_cpf
-// (supabase/migrations/20261208130100_store_names_without_cpf.sql), a mesma limpeza que a base de preços comum já
+// (supabase/migrations/20261210002225_store_names_without_cpf.sql), a mesma limpeza que a base de preços comum já
 // fazia. O mercado sem CNPJ é achado pelo nome (src/data/receipts.ts, na leitura do QR code), então o app procura e
 // cria o mercado com o nome já sem CPF: o nome que ele procura é o que o banco guardou, e a nota seguinte do mesmo
 // mercado não cria outro.

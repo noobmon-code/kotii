@@ -143,7 +143,7 @@ function rawDashboard(): Record<string, unknown> {
 }
 
 /**
- * O mesmo banco pequeno como app_dashboard responde desde 20261208130300_app_dashboard_small_counts: os totais da
+ * O mesmo banco pequeno como app_dashboard responde desde 20261210002436_app_dashboard_small_counts: os totais da
  * base exatos e null no lugar de todo número que vem de menos de 5 casas ou pessoas (zero continua zero).
  */
 function withheldDashboard(): Record<string, unknown> {

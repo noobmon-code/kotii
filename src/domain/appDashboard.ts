@@ -136,7 +136,7 @@ const FINANCE_BETA = 'finance';
 
 /**
  * Um número que o servidor esconde quando vem de menos de `APP_MIN_COUNT` casas ou pessoas: null é "menos de 5"
- * (acima de zero; o zero vem zero). Um servidor de antes da migração 20261208130300_app_dashboard_small_counts
+ * (acima de zero; o zero vem zero). Um servidor de antes da migração 20261210002436_app_dashboard_small_counts
  * manda sempre o número exato, e ele é lido como veio.
  */
 export type SmallCount = number | null;

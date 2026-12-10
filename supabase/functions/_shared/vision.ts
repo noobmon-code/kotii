@@ -92,7 +92,7 @@ export async function toVisionImage(blob: Blob, mediaType: ImageMediaType): Prom
 }
 
 // O PDF vai como veio (o app não o reduz): o limite do bucket "health"
-// (migração 20261209120000_health_pdf.sql) e o MAX_PDF_BYTES de
+// (migração 20261210003156_health_pdf.sql) e o MAX_PDF_BYTES de
 // src/domain/pdfFiles.ts, que um teste do app compara com este.
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 // O cabeçalho "%PDF-" pode vir depois de um pouco de lixo (até 1024 bytes), como os leitores aceitam.

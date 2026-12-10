@@ -58,7 +58,7 @@ describe('o PDF do exame', () => {
 
   it('tem o mesmo limite no app, no bucket "health" e na função que o manda para a IA', () => {
     expect(MAX_PDF_BYTES).toBe(10 * 1024 * 1024);
-    const migration = read('supabase/migrations/20261209120000_health_pdf.sql');
+    const migration = read('supabase/migrations/20261210003156_health_pdf.sql');
     expect(migration).toMatch(/set file_size_limit = 10 \* 1024 \* 1024,/);
     expect(migration).toContain("allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp', 'application/pdf']");
     expect(migration).toMatch(/where id = 'health';/);

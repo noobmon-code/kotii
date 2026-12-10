@@ -59,7 +59,7 @@ export async function uploadPdf(bucket: string, householdId: string, pdf: Picked
   if (error) {
     const details = error as { message?: string; statusCode?: string | number };
     // O arquivo já passou pelo limite do app: recusado pelo tipo ou pelo tamanho, é o bucket de antes da
-    // migração 20261209120000_health_pdf.sql (só fotos, até 5 MB).
+    // migração 20261210003156_health_pdf.sql (só fotos, até 5 MB).
     if (refusedType(details) || refusedSize(details)) throw new Error(PDF_NOT_READY);
     throw error;
   }

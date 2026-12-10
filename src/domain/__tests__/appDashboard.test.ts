@@ -30,7 +30,7 @@ type Raw = Record<string, unknown>;
 
 /**
  * A resposta de app_dashboard do contrato, com os números de um banco pequeno, todos exatos, como um servidor de
- * antes de 20261208130300_app_dashboard_small_counts mandava (também os de menos de 5 casas ou pessoas): o app
+ * antes de 20261210002436_app_dashboard_small_counts mandava (também os de menos de 5 casas ou pessoas): o app
  * mostra como vierem. A resposta do servidor de agora, com os números pequenos escondidos, é `withheldDashboard`.
  */
 function rawDashboard(): Raw {
@@ -155,7 +155,7 @@ function emptyDashboard(): Raw {
 }
 
 /**
- * A resposta de app_dashboard desde 20261208130300_app_dashboard_small_counts num banco pequeno: os totais da base
+ * A resposta de app_dashboard desde 20261210002436_app_dashboard_small_counts num banco pequeno: os totais da base
  * exatos, e null no lugar de todo número que vem de menos de 5 casas ou pessoas (zero continua zero).
  */
 function withheldDashboard(): Raw {

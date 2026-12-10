@@ -1,6 +1,6 @@
 // O nome do mercado sem o CPF que a razão social do MEI às vezes traz ("JOAO DA SILVA 12345678901"), como o banco
 // o guarda em stores e em receipt_reads (public.name_without_cpf,
-// supabase/migrations/20261208130100_store_names_without_cpf.sql). Usado pela leitura do QR (nfce/parse.ts, que
+// supabase/migrations/20261210002225_store_names_without_cpf.sql). Usado pela leitura do QR (nfce/parse.ts, que
 // devolve ao app o nome já limpo), pela da foto (parse-receipt, que acha e cria o mercado sem CNPJ pelo nome) e pela
 // leitura do servidor (receiptRead.ts). Espelho de src/domain/storeNameCpf.ts: os dois e o banco passam pelos
 // mesmos casos (storeNameCpf.cases.json, repetidos em scripts/db/test.sql), e um teste do app

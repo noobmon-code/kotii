@@ -4,7 +4,7 @@
 // ou fica com o da nota. A tela é app/moderacao; aqui, o que ela mostra de cada CNPJ. Puro.
 //
 // Os números de poucas casas não chegam à moderação (decisão do dono em 08/12/2026,
-// 20261208130400_store_review_small_counts.sql): abaixo de REVIEW_MIN_HOUSEHOLDS casas o banco manda o número de
+// 20261210003145_store_review_small_counts.sql): abaixo de REVIEW_MIN_HOUSEHOLDS casas o banco manda o número de
 // casas como null, e o apelido que menos casas deram nem vem. O app aplica a mesma regra de novo
 // (reviewFromServer), para o banco que ainda não tem essa migração.
 

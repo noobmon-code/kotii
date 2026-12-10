@@ -112,7 +112,7 @@ describe('o espelho das funções (supabase/functions/_shared/storeNameCpf.ts)',
 });
 
 describe('o banco', () => {
-  const migration = read('supabase/migrations/20261208130100_store_names_without_cpf.sql');
+  const migration = read('supabase/migrations/20261210002225_store_names_without_cpf.sql');
   const cpfPattern = (sql: string) => sql.match(/v_cpf constant text := '([^']*)';/)?.[1];
 
   it('name_without_cpf acha o CPF com o mesmo padrão que shared_store_name já usava', () => {

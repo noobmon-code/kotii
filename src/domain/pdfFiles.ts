@@ -4,7 +4,7 @@
 
 /**
  * O maior PDF que o app manda: o limite do bucket "health" na migração
- * 20261209120000_health_pdf.sql e o `MAX_PDF_BYTES` de
+ * 20261210003156_health_pdf.sql e o `MAX_PDF_BYTES` de
  * supabase/functions/_shared/vision.ts (um teste confere os três).
  */
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
@@ -69,7 +69,7 @@ export const REMOVE_PDF = 'Remover o PDF';
 
 export const PDF_TOO_BIG = 'O PDF tem mais de 10 MB. Mande um arquivo menor ou fotos das páginas.';
 export const NOT_A_PDF = 'Este arquivo não é um PDF. Escolha o PDF do laudo ou mande fotos das páginas.';
-/** O servidor ainda não aceita PDF (antes da migração 20261209120000_health_pdf.sql). */
+/** O servidor ainda não aceita PDF (antes da migração 20261210003156_health_pdf.sql). */
 export const PDF_NOT_READY = 'O Kotii ainda não aceita PDF aqui. Por enquanto, mande fotos das páginas.';
 export const PDF_UPLOAD_FAILED_TITLE = 'Não foi possível enviar o PDF';
 export const PDF_PICK_FAILED_TITLE = 'Não foi possível abrir o arquivo';
