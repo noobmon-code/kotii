@@ -58,6 +58,8 @@ const DECEMBER = buildEntries(
     expense('Churrasco', '2026-12-14', 200),
     expense('Ceia', '2026-12-31', 150, 'alimentacao'),
     expense('Sacolão', '2026-11-05', 30),
+    // Depois do dia 13: só o mês fechado inteiro a conta.
+    expense('Feira grande', '2026-11-28', 70),
   ],
 );
 
@@ -116,7 +118,7 @@ describe('o mês corrente vai até hoje', () => {
         .findAll((node) => node.props.accessibilityRole === 'button' && /de 2026: /.test(node.props.accessibilityLabel ?? ''))
         .map((column) => column.props.accessibilityLabel),
     );
-    expect([...columns].slice(-2)).toEqual(['novembro de 2026: R$ 30,00', 'dezembro de 2026: R$ 65,00']);
+    expect([...columns].slice(-2)).toEqual(['novembro de 2026: R$ 100,00', 'dezembro de 2026: R$ 65,00']);
   });
 
   it('as categorias, o orçamento, "Onde mais gastou", a divisão e os lançamentos contam só até hoje', async () => {
@@ -174,7 +176,7 @@ describe('o mês corrente vai até hoje', () => {
     const previous = renderer!.root.findAllByType(IconButton).find((button) => button.props.label === 'Mês anterior')!;
     await act(async () => previous.props.onPress());
     const text = page();
-    expect(text).toContain(['Gastos de novembro', 'R$ 30,00'].join('\n'));
+    expect(text).toContain(['Gastos de novembro', 'R$ 100,00'].join('\n'));
     expect(text).not.toContain('Depois de hoje');
     expect(rowTitles()).not.toContain('Churrasco');
   });
