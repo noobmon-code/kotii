@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 
 import { toISODate } from '../dates';
-import { buildEntries, monthRange, summarize } from '../finance';
+import { buildEntries, countedRange, monthRange, summarize } from '../finance';
 import {
   MARKET_ITEMS_SHOWN,
   MARKET_VIEWS,
@@ -452,6 +452,32 @@ describe('valor impresso e as diferenças do total da nota', () => {
     expect(month.pharmacyCents).toBe(20569);
     expect(resumo).toBe(362.77);
     expect(month.totalCents + month.pharmacyCents).toBe(Math.round(resumo * 100));
+  });
+
+  it('no mês corrente as duas contas vão até hoje: a nota com data depois de hoje fica de fora das duas', () => {
+    const today = `${MONTH}-13`;
+    const receipts = [
+      receipt(at(MONTH, 13, 21), [line('Arroz', 'graos', 30), line('Dipirona', 'medicamentos', 12)]),
+      // A data foi digitada na frente: entra no dia 20, nas duas telas.
+      receipt(at(MONTH, 20), [line('Picanha', 'carnes', 100)]),
+    ];
+    const month = marketMonth(receipts, MONTH, today);
+    const entries = buildEntries(
+      receipts.map((r) => ({
+        id: r.id,
+        purchased_at_date: toISODate(new Date(r.purchasedAt)),
+        total: r.total,
+        store_name: r.storeName,
+        items: r.lines.map((l) => ({ total_price: l.totalPrice ?? 0, category: l.productCategory })),
+      })),
+      [],
+      [],
+    );
+    expect(month.totalCents).toBe(3000);
+    expect(month.pharmacyCents).toBe(1200);
+    expect(summarize(entries, countedRange(MONTH, today)).total).toBe(42);
+    expect(month.totalCents + month.pharmacyCents).toBe(Math.round(summarize(entries, countedRange(MONTH, today)).total * 100));
+    expect(marketTotal(receipts, MONTH, today).totalCents).toBe(3000);
   });
 
   it('fecha com o resumo em notas de todo jeito, e nenhuma ida ou mercado fica negativo', () => {

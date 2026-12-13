@@ -22,7 +22,7 @@ import { addDays } from '@/domain/dates';
 import { describeDocumentStatus, documentsNeedingAttention } from '@/domain/documents';
 import { describeWarranty, warrantyStatus } from '@/domain/equipment';
 import { calendarLines } from '@/domain/familyEvents';
-import { monthLabel, monthRange, previousMonth, shiftMonth, summarize } from '@/domain/finance';
+import { monthLabel, monthRange, monthSpending, previousMonth, shiftMonth, summarize } from '@/domain/finance';
 import { financeAddress } from '@/domain/tabs';
 import { upcomingAppointments } from '@/domain/health';
 import { doseKey, dosesForDay } from '@/domain/medications';
@@ -193,7 +193,8 @@ export function useNukeContext(today: string): NukeContextState {
     spending:
       entries && previous
         ? (() => {
-            const summary = summarize(entries, monthRange(month));
+            // A conta do resumo de Finanças: no mês corrente, só até hoje (a linha diz "até hoje").
+            const summary = monthSpending(entries, month, today).summary;
             return {
               month: monthLabel(month).split(' ')[0],
               total: summary.total,

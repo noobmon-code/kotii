@@ -205,7 +205,7 @@ export default function MarketMonthScreen() {
           categoryTrend={categoryTrend}
           onMonth={goTo}
           // Sem Finanças (lib/features) não há o Resumo, nem os gastos lançados lá: nada a explicar no pé da tela.
-          vsSummary={FEATURES.finance ? marketVsSummary(month, today, 'mes') : null}
+          vsSummary={FEATURES.finance ? marketVsSummary('mes') : null}
           category={category}
           onCategory={chooseCategory}
           storeMonth={storeMonth}
