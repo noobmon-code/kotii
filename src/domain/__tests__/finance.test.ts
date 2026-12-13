@@ -6,12 +6,14 @@ import {
   FINANCE_CATEGORIES,
   billStatus,
   buildEntries,
+  countedRange,
   describeBillStatus,
   describeMonthDelta,
   financeCategoryOfProduct,
   monthLabel,
   monthlyTotals,
   monthRange,
+  monthSpending,
   previousMonth,
   shiftMonth,
   stillToPay,
@@ -127,7 +129,7 @@ describe('spending', () => {
       { category: 'casa', amount: 11.03 },
     ]);
     expect(summary.byPlace[1]).toEqual({ name: 'Feira', amount: 86.5 });
-    expect(monthlyTotals(entries, ['2026-08', '2026-09'])).toEqual([
+    expect(monthlyTotals(entries, ['2026-08', '2026-09'], '2026-10-02')).toEqual([
       { month: '2026-08', total: 40 },
       { month: '2026-09', total: 2646.5 },
     ]);
@@ -151,5 +153,103 @@ describe('spending', () => {
     // 31 de março contra fevereiro: o mês anterior inteiro.
     expect(previousMonth([], '2026-03', '2026-03-31').uptoDay).toBeNull();
     expect(describeMonthDelta(10, { month: '2026-08', amount: 0, uptoDay: null })).toBeNull();
+  });
+});
+
+describe('the month counts up to today', () => {
+  it('cuts the running month the day after today, and keeps every other month whole', () => {
+    // Hoje entra: o fim é exclusivo.
+    expect(countedRange('2026-12', '2026-12-13')).toEqual({ start: '2026-12-01', end: '2026-12-14' });
+    expect(countedRange('2026-12', '2026-12-01')).toEqual({ start: '2026-12-01', end: '2026-12-02' });
+    // Um mês fechado, ou um que ainda não começou, conta inteiro.
+    expect(countedRange('2026-11', '2026-12-13')).toEqual(monthRange('2026-11'));
+    expect(countedRange('2027-01', '2026-12-13')).toEqual(monthRange('2027-01'));
+  });
+
+  it('on the last day of the month, and across the turn of the year, the running month is whole', () => {
+    expect(countedRange('2026-11', '2026-11-30')).toEqual(monthRange('2026-11'));
+    expect(countedRange('2028-02', '2028-02-29')).toEqual(monthRange('2028-02'));
+    expect(countedRange('2026-12', '2026-12-31')).toEqual({ start: '2026-12-01', end: '2027-01-01' });
+    expect(countedRange('2027-01', '2027-01-01')).toEqual({ start: '2027-01-01', end: '2027-01-02' });
+    expect(countedRange('2026-12', '2027-01-01')).toEqual(monthRange('2026-12'));
+  });
+
+  const expense = (id: string, spent_on: string, amount: number, category = 'mercado', description = id) => ({
+    id,
+    spent_on,
+    amount,
+    category,
+    description,
+  });
+  const december = buildEntries(
+    [],
+    [{ id: 'p1', bill_id: 'b1', paid_on: '2026-12-20', amount: 300, bill_name: 'Internet', bill_category: 'contas' }],
+    [
+      expense('Feira', '2026-12-13', 40),
+      expense('Farmácia', '2026-12-02', 25, 'saude'),
+      // Digitado com a data na frente: só entra no dia.
+      expense('Churrasco', '2026-12-14', 200),
+      expense('Ceia', '2026-12-31', 150, 'alimentacao'),
+      expense('Novembro', '2026-11-28', 90),
+    ],
+  );
+
+  it('the running month counts only up to today, and lists what is dated after today apart, the nearest first', () => {
+    const month = monthSpending(december, '2026-12', '2026-12-13');
+    expect(month.range).toEqual({ start: '2026-12-01', end: '2026-12-14' });
+    expect(month.counted.map((e) => e.description)).toEqual(['Feira', 'Farmácia']);
+    expect(month.summary.total).toBe(65);
+    expect(month.summary.byCategory).toEqual([
+      { category: 'mercado', amount: 40 },
+      { category: 'saude', amount: 25 },
+    ]);
+    expect(month.later.map((e) => [e.description, e.date])).toEqual([
+      ['Churrasco', '2026-12-14'],
+      ['Internet', '2026-12-20'],
+      ['Ceia', '2026-12-31'],
+    ]);
+    expect(month.title).toBe('Gastos de dezembro até hoje');
+    expect(month.emptyTitle).toBe('Nada lançado em dezembro até hoje');
+    expect(month.laterNote).toBe('Com data depois de hoje: R$ 650,00 em 3 lançamentos. Entram na conta no dia de cada um.');
+    // A coluna do mês corrente e a comparação usam a mesma conta (o mês anterior, até o mesmo dia).
+    expect(monthlyTotals(december, ['2026-11', '2026-12'], '2026-12-13')).toEqual([
+      { month: '2026-11', total: 90 },
+      { month: '2026-12', total: 65 },
+    ]);
+    // Até o dia 13 de novembro não houve gasto: nada a comparar.
+    expect(describeMonthDelta(month.summary.total, previousMonth(december, '2026-12', '2026-12-13'))).toBeNull();
+  });
+
+  it('a day later, the entry of that day enters the count; one entry apart reads in the singular', () => {
+    const month = monthSpending(december, '2026-12', '2026-12-30');
+    expect(month.counted.map((e) => e.description)).toEqual(['Internet', 'Churrasco', 'Feira', 'Farmácia']);
+    expect(month.summary.total).toBe(565);
+    expect(month.later.map((e) => e.description)).toEqual(['Ceia']);
+    expect(month.laterNote).toBe('Com data depois de hoje: R$ 150,00 em 1 lançamento. Entra na conta no dia.');
+    // Contra novembro até o dia 30, que é novembro inteiro (os 90 do dia 28), com o total que conta.
+    expect(describeMonthDelta(month.summary.total, previousMonth(december, '2026-12', '2026-12-30'))).toBe('R$ 475,00 a mais que em novembro');
+  });
+
+  it('on the last day, and in a closed month, everything counts and nothing is apart', () => {
+    for (const today of ['2026-12-31', '2027-01-05']) {
+      const month = monthSpending(december, '2026-12', today);
+      expect(month.summary.total).toBe(715);
+      expect(month.later).toEqual([]);
+      expect(month.laterNote).toBeNull();
+    }
+    expect(monthSpending(december, '2026-12', '2027-01-05').title).toBe('Gastos de dezembro');
+    expect(monthSpending(december, '2026-12', '2027-01-05').emptyTitle).toBe('Nada lançado em dezembro');
+    // O mês anterior não tem nada "depois de hoje", mesmo com lançamentos do mês corrente na mão.
+    expect(monthSpending(december, '2026-11', '2026-12-13').later).toEqual([]);
+  });
+
+  it('a running month with only later-dated entries is empty up to today, and says so', () => {
+    const month = monthSpending(buildEntries([], [], [expense('Churrasco', '2026-12-14', 200)]), '2026-12', '2026-12-13');
+    expect(month.counted).toEqual([]);
+    expect(month.summary).toEqual({ total: 0, byCategory: [], byPlace: [] });
+    expect(month.emptyTitle).toBe('Nada lançado em dezembro até hoje');
+    expect(month.later).toHaveLength(1);
+    // Sem nada depois de hoje, o título vazio é o de sempre.
+    expect(monthSpending([], '2026-12', '2026-12-13').emptyTitle).toBe('Nada lançado em dezembro');
   });
 });

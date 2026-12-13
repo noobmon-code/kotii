@@ -133,6 +133,20 @@ export function monthRange(month: string): { start: string; end: string } {
   return { start: `${month}-01`, end: `${shiftMonth(month, 1)}-01` };
 }
 
+/**
+ * O trecho de um mês que entra na conta, dado o dia de hoje (end exclusivo). No mês corrente a conta vai até hoje,
+ * com hoje: é o que o resumo diz ("Gastos de dezembro até hoje"), e o que tem data depois de hoje (um gasto
+ * digitado com a data na frente, uma nota com a data errada) fica de fora até o dia chegar. Qualquer outro mês
+ * conta inteiro. É a regra do Mercado do mês (periodEnd em marketSpend.ts usa esta função), e o resumo de
+ * Finanças, o orçamento na Hoje e o retrato do Nuke contam com ela: os quatro nunca discordam.
+ */
+export function countedRange(month: string, today: string): { start: string; end: string } {
+  const range = monthRange(month);
+  if (today.slice(0, 7) !== month) return range;
+  const tomorrow = addDays(today, 1);
+  return { start: range.start, end: tomorrow < range.end ? tomorrow : range.end };
+}
+
 export function shiftMonth(month: string, delta: number): string {
   const [y, m] = month.split('-').map(Number);
   const total = y * 12 + (m - 1) + delta;
@@ -284,9 +298,9 @@ export function summarize(entries: Entry[], range: { start: string; end: string 
   };
 }
 
-/** Total de cada mês, do mais antigo para o mais recente. */
-export function monthlyTotals(entries: Entry[], months: string[]): { month: string; total: number }[] {
-  return months.map((month) => ({ month, total: summarize(entries, monthRange(month)).total }));
+/** Total de cada mês, do mais antigo para o mais recente; o corrente até hoje (countedRange). */
+export function monthlyTotals(entries: Entry[], months: string[], today: string): { month: string; total: number }[] {
+  return months.map((month) => ({ month, total: summarize(entries, countedRange(month, today)).total }));
 }
 
 export interface PreviousMonth {
@@ -317,4 +331,63 @@ export function describeMonthDelta(current: number, previous: PreviousMonth): st
   const diff = round2(current - previous.amount);
   if (diff === 0) return `Igual ao gasto ${when}`;
   return `${formatBRL(Math.abs(diff))} a ${diff > 0 ? 'mais' : 'menos'} que ${when}`;
+}
+
+/** O mês de um resumo de gastos, como o resumo de Finanças, a Hoje e o Nuke o contam. */
+export interface MonthSpending {
+  /** O trecho que conta (countedRange): no mês corrente, até hoje. */
+  range: { start: string; end: string };
+  /** Os lançamentos que contam, na ordem em que vieram (o mais recente primeiro, como buildEntries os deixa). */
+  counted: Entry[];
+  /** A conta do mês: total, categorias e lugares, só com `counted`. */
+  summary: Summary;
+  /**
+   * Só no mês corrente: os lançamentos do mês com data depois de hoje, o mais próximo primeiro. Ficam fora da conta
+   * (do total, das categorias, do orçamento, da divisão e dos lançamentos) e aparecem à parte, até o dia chegar.
+   */
+  later: Entry[];
+  /** "Gastos de dezembro até hoje" no mês corrente; "Gastos de novembro" num mês fechado. */
+  title: string;
+  /** Sem nada que conte: "Nada lançado em novembro"; no mês corrente com lançamento depois de hoje, "… até hoje". */
+  emptyTitle: string;
+  /** A frase em cima dos lançamentos depois de hoje; null sem nenhum. */
+  laterNote: string | null;
+}
+
+/** O título da parte com os lançamentos de data depois de hoje, no resumo de Finanças. */
+export const LATER_ENTRIES_TITLE = 'Depois de hoje';
+
+const monthName = (month: string) => MONTHS[Number(month.slice(5, 7)) - 1];
+
+/**
+ * O mês do resumo de gastos, pela regra de countedRange: no mês corrente só conta até hoje, e o que tem data depois
+ * de hoje fica à parte (`later`, com a frase), em vez de sumir. É a mesma conta para a tela, para o orçamento da
+ * Hoje e para a linha de gastos do Nuke.
+ */
+export function monthSpending(entries: Entry[], month: string, today: string): MonthSpending {
+  const range = countedRange(month, today);
+  const monthEnd = monthRange(month).end;
+  const counted = entries.filter((e) => e.date >= range.start && e.date < range.end);
+  const later = entries
+    .filter((e) => e.date >= range.end && e.date < monthEnd)
+    .sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
+  const running = today.slice(0, 7) === month;
+  const name = monthName(month);
+  return {
+    range,
+    counted,
+    summary: summarize(counted, range),
+    later,
+    title: running ? `Gastos de ${name} até hoje` : `Gastos de ${name}`,
+    emptyTitle: later.length ? `Nada lançado em ${name} até hoje` : `Nada lançado em ${name}`,
+    laterNote: laterEntriesNote(later),
+  };
+}
+
+function laterEntriesNote(later: Entry[]): string | null {
+  if (!later.length) return null;
+  const total = formatBRL(round2(later.reduce((sum, e) => sum + e.amount, 0)));
+  return later.length === 1
+    ? `Com data depois de hoje: ${total} em 1 lançamento. Entra na conta no dia.`
+    : `Com data depois de hoje: ${total} em ${later.length} lançamentos. Entram na conta no dia de cada um.`;
 }

@@ -177,10 +177,13 @@ const HOUSE: MarketReceipt[] = [
 ];
 
 const CLOSING = 'Inclui R$ 20,00 de notas sem item lido e R$ 10,00 de descontos. Sem contar R$ 22,00 de farmácia, 1 item sem valor e 1 nota que espera a revisão.';
-/** No pé da tela, no mês corrente: por que este total não é a barra do Resumo. */
+/**
+ * No pé da tela: por que este total não é a barra do Resumo. A data não é diferença (no mês corrente os dois contam
+ * até hoje), e a frase não fala dela.
+ */
 const NOT_THE_RESUMO =
   'Diferente da barra “Mercado” do Resumo: aqui as notas fiscais entram com limpeza, higiene, papel, bebê, pet e os itens de “Outros”, sem remédio. ' +
-  'Os gastos avulsos e as contas pagas lançados como Mercado também contam, e o que tem data depois de hoje fica de fora.';
+  'Os gastos avulsos e as contas pagas lançados como Mercado também contam.';
 
 let renderer: ReactTestRenderer | undefined;
 
@@ -841,7 +844,7 @@ describe('o total no resumo de gastos (só com Finanças)', () => {
 
   it('faz a conta com as notas que o resumo já leu, sem a busca da tela, e não abre a tela (a entrada é só em Compras > Notas)', async () => {
     const text = await mount(<MarketMonthTotal month="2026-09" receipts={HOUSE} entries={[]} />);
-    // Num mês passado não há nota de data futura, e a frase não fala dela.
+    // A frase não fala de data: no mês corrente o Resumo também conta só até hoje.
     expect(text).toBe(
       [
         'Mercado do mês',
@@ -863,7 +866,7 @@ describe('o total no resumo de gastos (só com Finanças)', () => {
       [
         'Mercado do mês',
         'Por categoria, por item e por mercado, em Compras > Notas',
-        'Diferente da barra “Mercado”: no Mercado do mês as notas fiscais entram com limpeza, higiene, papel, bebê, pet e os itens de “Outros”, sem remédio. Os gastos avulsos e as contas pagas lançados como Mercado também contam lá, e o que tem data depois de hoje fica de fora.',
+        'Diferente da barra “Mercado”: no Mercado do mês as notas fiscais entram com limpeza, higiene, papel, bebê, pet e os itens de “Outros”, sem remédio. Os gastos avulsos e as contas pagas lançados como Mercado também contam lá.',
       ].join('\n'),
     );
     expect(row().props.onPress).toBeUndefined();
@@ -1179,7 +1182,7 @@ describe('o mês pela tendência e a frase do pé', () => {
     for (const absent of ['Resumo', 'gastos avulsos', 'contas pagas', 'Finanças']) expect(text).not.toContain(absent);
   });
 
-  it('com Finanças ligada, a frase do pé aparece também no mês sem ida; num mês passado, sem falar de data depois de hoje', async () => {
+  it('com Finanças ligada, a frase do pé aparece também no mês sem ida, e num mês passado é a mesma', async () => {
     jest.replaceProperty(FEATURES, 'finance', true);
     mockState.query = loaded([]);
     let text = await mount();
@@ -1189,10 +1192,7 @@ describe('o mês pela tendência e a frase do pé', () => {
     mockState.query = loaded(HOUSE);
     mockState.params = { mes: '2026-09' };
     text = await mount();
-    expect(text.split('\n').at(-1)).toBe(
-      'Diferente da barra “Mercado” do Resumo: aqui as notas fiscais entram com limpeza, higiene, papel, bebê, pet e os itens de “Outros”, sem remédio. ' +
-        'Os gastos avulsos e as contas pagas lançados como Mercado também contam.',
-    );
+    expect(text.split('\n').at(-1)).toBe(NOT_THE_RESUMO);
   });
 });
 

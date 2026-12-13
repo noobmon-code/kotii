@@ -18,7 +18,7 @@ import { useSupplies } from '@/data/supplies';
 import { billsAboveUsual } from '@/domain/billUsual';
 import { budgetProgress } from '@/domain/budget';
 import { todayISO } from '@/domain/dates';
-import { billsDueSoon, monthRange, summarize } from '@/domain/finance';
+import { billsDueSoon, monthSpending } from '@/domain/finance';
 import { todayEntries } from '@/domain/familyEvents';
 import { groupPantry } from '@/domain/pantry';
 import type { FirstStepKey } from '@/domain/firstSteps';
@@ -196,9 +196,10 @@ export default function TodayScreen() {
   const refills = useRefills(today).attention;
   // Sem os pagamentos recentes em dia (carregando, buscando de novo ou com erro), nenhuma conta ganha o selo.
   const billsAbove = billsAboveUsual(billsDue, settledData(recentPayments) ?? [], today);
-  // Categorias do mês que passaram ou estão perto do limite.
+  // Categorias do mês que passaram ou estão perto do limite, pela conta do resumo de Finanças: só até hoje (o que
+  // tem data depois de hoje entra no dia).
   const budgetLines =
-    finance && budgets.data && spending.data ? budgetProgress(budgets.data, summarize(spending.data, monthRange(month)).byCategory) : [];
+    finance && budgets.data && spending.data ? budgetProgress(budgets.data, monthSpending(spending.data, month, today).summary.byCategory) : [];
   // Cada coisa no bloco que o estado dela diz (domain/today): "Agora" (atrasado ou de hoje) e "Em breve".
   const items = todayItems({
     today,

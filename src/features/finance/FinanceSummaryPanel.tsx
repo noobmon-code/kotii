@@ -8,10 +8,11 @@ import { formatShortDate, todayISO } from '@/domain/dates';
 import {
   describeMonthDelta,
   getFinanceCategory,
+  LATER_ENTRIES_TITLE,
   monthLabel,
   monthlyTotals,
-  monthRange,
   monthShortLabel,
+  monthSpending,
   previousMonth,
   shiftMonth,
   stillToPay,
@@ -104,16 +105,34 @@ export function FinanceSummaryPanel({ billsBeside }: { billsBeside?: boolean } =
   if (spending.isError) return <ErrorNotice error={spending.error} onRetry={() => spending.refetch()} />;
 
   const entries = spending.data;
-  const range = monthRange(month);
-  const summary = summarize(entries, range);
+  // No mês corrente só conta até hoje (domain/finance, countedRange): o que tem data depois de hoje fica de fora do
+  // total, das colunas, das categorias, do orçamento, da divisão e dos lançamentos, e aparece à parte (`later`).
+  const view = monthSpending(entries, month, today);
+  const { summary, counted } = view;
   const months = Array.from({ length: MONTHS_SHOWN }, (_, i) => shiftMonth(windowEnd, i - MONTHS_SHOWN + 1));
-  const totals = monthlyTotals(entries, months);
+  const totals = monthlyTotals(entries, months, today);
   const delta = describeMonthDelta(summary.total, previousMonth(entries, month, today));
-  const monthEntries = entries.filter((e) => e.date >= range.start && e.date < range.end);
-  const visible = category ? monthEntries.filter((e) => e.category === category) : monthEntries;
-  const places = summarize(visible, range).byPlace.slice(0, 5);
+  const visible = category ? counted.filter((e) => e.category === category) : counted;
+  const places = summarize(visible, view.range).byPlace.slice(0, 5);
   const due = month === current && bills.data ? stillToPay(bills.data, today) : null;
   const monthName = monthLabel(month).split(' ')[0];
+  const entryRow = (entry: Entry, showCategory: boolean) => (
+    <ListRow
+      key={entry.id}
+      left={<IconBadge icon={getFinanceCategory(entry.category).icon} />}
+      title={entry.description}
+      subtitle={[
+        formatShortDate(entry.date),
+        SOURCE_LABEL[entry.source],
+        showCategory ? getFinanceCategory(entry.category).label : null,
+        payerName(entry.paidBy),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      right={<Text variant="label">{formatBRL(entry.amount)}</Text>}
+      onPress={() => openEntry(entry)}
+    />
+  );
 
   return (
     <View style={styles.gap}>
@@ -132,7 +151,7 @@ export function FinanceSummaryPanel({ billsBeside }: { billsBeside?: boolean } =
       </Row>
 
       <Card style={styles.hero}>
-        <Text variant="muted">{month === current ? `Gastos de ${monthName} até hoje` : `Gastos de ${monthName}`}</Text>
+        <Text variant="muted">{view.title}</Text>
         <Text variant="title">{formatBRL(summary.total)}</Text>
         {delta ? <Text variant="small">{delta}</Text> : null}
         <MonthColumns totals={totals} selected={month} onSelect={goTo} />
@@ -154,10 +173,10 @@ export function FinanceSummaryPanel({ billsBeside }: { billsBeside?: boolean } =
         </Card>
       ) : null}
 
-      {monthEntries.length === 0 ? (
+      {counted.length === 0 ? (
         <EmptyState
           icon="wallet-outline"
-          title={`Nada lançado em ${monthName}`}
+          title={view.emptyTitle}
           message="Os gastos aparecem aqui quando você confirma uma nota fiscal, marca uma conta como paga ou registra um gasto avulso."
         />
       ) : (
@@ -182,7 +201,7 @@ export function FinanceSummaryPanel({ billsBeside }: { billsBeside?: boolean } =
             </Section>
           ) : null}
 
-          <SplitSection entries={monthEntries} month={month} monthName={monthName} />
+          <SplitSection entries={counted} month={month} monthName={monthName} />
 
           <Section
             title="Lançamentos"
@@ -191,25 +210,7 @@ export function FinanceSummaryPanel({ billsBeside }: { billsBeside?: boolean } =
                 <Chip label={getFinanceCategory(category).label} icon="close" selected onPress={() => setCategory(null)} />
               ) : null
             }>
-            <ListCard>
-              {visible.slice(0, ENTRIES_SHOWN).map((entry) => (
-                <ListRow
-                  key={entry.id}
-                  left={<IconBadge icon={getFinanceCategory(entry.category).icon} />}
-                  title={entry.description}
-                  subtitle={[
-                    formatShortDate(entry.date),
-                    SOURCE_LABEL[entry.source],
-                    category ? null : getFinanceCategory(entry.category).label,
-                    payerName(entry.paidBy),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                  right={<Text variant="label">{formatBRL(entry.amount)}</Text>}
-                  onPress={() => openEntry(entry)}
-                />
-              ))}
-            </ListCard>
+            <ListCard>{visible.slice(0, ENTRIES_SHOWN).map((entry) => entryRow(entry, !category))}</ListCard>
             {visible.length > ENTRIES_SHOWN ? (
               <Text variant="small">
                 Mostrando os {ENTRIES_SHOWN} mais recentes de {visible.length}.
@@ -218,6 +219,14 @@ export function FinanceSummaryPanel({ billsBeside }: { billsBeside?: boolean } =
           </Section>
         </>
       )}
+
+      {/* Também com o mês vazio até hoje: o que tem data depois de hoje não some, entra na conta no dia. */}
+      {view.later.length ? (
+        <Section title={LATER_ENTRIES_TITLE}>
+          <Text variant="small">{view.laterNote}</Text>
+          <ListCard>{view.later.map((entry) => entryRow(entry, true))}</ListCard>
+        </Section>
+      ) : null}
 
       <ListCard>
         <ListRow

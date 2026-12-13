@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 import { Text as RNText } from 'react-native';
@@ -284,5 +284,53 @@ describe('o retrato da casa para o Nuke', () => {
     expect(new Set(financeAsked())).toEqual(new Set(['bills', 'bill_payments', 'expenses', 'budgets']));
     expect(state?.status).toBe('ready');
     expect(state?.status === 'ready' && state.context).toContain('Contas (atrasadas e próximos 30 dias): Luz R$ 230,00');
+  });
+});
+
+describe('ligada, no mês corrente: o orçamento da Hoje e os gastos do Nuke contam só até hoje, como o Resumo', () => {
+  // Hoje é 13 de outubro: só o relógio é de mentira, os temporizadores (as buscas respondem neles) seguem de verdade.
+  beforeAll(() => {
+    jest.useFakeTimers({
+      now: new Date(2026, 9, 13, 12),
+      doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
+    });
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+  beforeEach(() => {
+    jest.replaceProperty(FEATURES, 'finance', true);
+    // Mercado com limite de 100: a feira de hoje (85) está perto dele; o churrasco, lançado com a data de amanhã,
+    // o passaria se contasse já.
+    mockDb.tables = {
+      bills: [],
+      bill_payments: [],
+      budgets: [{ category: 'mercado', monthly_limit: 100 }],
+      expenses: [
+        { id: 'e1', spent_on: '2026-10-13', amount: 85, category: 'mercado', description: 'Feira', paid_by: null },
+        { id: 'e2', spent_on: '2026-10-14', amount: 200, category: 'mercado', description: 'Churrasco', paid_by: null },
+      ],
+    };
+  });
+
+  it('Hoje: a linha do orçamento é a de quem está perto do limite, não a de quem passou', async () => {
+    await mount(<TodayScreen />);
+    const texts = page();
+    expect(texts).toContain('Mercado: perto do limite');
+    expect(texts).toContain('R$ 85,00 de R$ 100,00 · faltam R$ 15,00');
+    expect(texts).not.toContain('Mercado: passou do limite');
+  });
+
+  it('Nuke: o total, as categorias e o orçamento do mês deixam de fora o que tem data depois de hoje', async () => {
+    let state: NukeContextState | undefined;
+    function Probe() {
+      state = useNukeContext(todayISO());
+      return null;
+    }
+    await mount(<Probe />);
+    const context = state?.status === 'ready' ? state.context : '';
+    expect(context).toContain('Gastos de outubro até hoje: R$ 85,00 (Mercado R$ 85,00).');
+    expect(context).toContain('Orçamento de outubro: Mercado R$ 85,00 de R$ 100,00.');
+    expect(context).not.toContain('R$ 285,00');
   });
 });

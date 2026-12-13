@@ -35,7 +35,7 @@ export function MarketMonthTotal({
       <ListCard>
         <ListRow left={<IconBadge icon="cart-outline" tone="primary" />} title="Mercado do mês" subtitle={subtitle} />
       </ListCard>
-      <Text variant="small">{marketVsSummary(month, today, 'resumo')}</Text>
+      <Text variant="small">{marketVsSummary('resumo')}</Text>
     </View>
   );
 }

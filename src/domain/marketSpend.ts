@@ -13,7 +13,7 @@
 import { joinNames } from './cartPantry';
 import { getCategory } from './categories';
 import { addDays, formatShortDate, toISODate } from './dates';
-import { describeMonthDelta, financeCategoryOfProduct, monthLabel, monthRange, monthShortLabel, shiftMonth, type Entry } from './finance';
+import { countedRange, describeMonthDelta, financeCategoryOfProduct, monthLabel, monthRange, monthShortLabel, shiftMonth, type Entry } from './finance';
 import { listNameKey } from './listLinks';
 import { marketChange, type ChangePurchase, type MarketChange } from './marketChange';
 import { formatBRL, formatQuantity } from './money';
@@ -495,13 +495,11 @@ function paidBetween(receipts: MarketTotalReceipt[], spends: MarketSpend[], star
 /**
  * O fim (o dia seguinte ao último) do que conta num mês. No mês corrente a conta vai até hoje: é o que o
  * título diz ("até hoje") e é com o mesmo trecho do mês anterior que ela é comparada. A nota com data depois
- * de hoje (a data foi digitada errada, ou a compra ainda vai acontecer) fica de fora até o dia chegar.
+ * de hoje (a data foi digitada errada, ou a compra ainda vai acontecer) fica de fora até o dia chegar. A regra é
+ * a do resumo de Finanças (countedRange em finance.ts): as duas telas contam o mesmo trecho.
  */
 function periodEnd(month: string, today?: string): string {
-  const range = monthRange(month);
-  if (!today || today.slice(0, 7) !== month) return range.end;
-  const tomorrow = addDays(today, 1);
-  return tomorrow < range.end ? tomorrow : range.end;
+  return today ? countedRange(month, today).end : monthRange(month).end;
 }
 
 /**
@@ -1227,27 +1225,26 @@ export function noCategoryItems(category: string, month: string): string {
 }
 
 /**
- * Por que o total do mercado não é a barra "Mercado" do Resumo, em duas frases: a tela do mês diz no pé (`where`
- * 'mes'), e a entrada no Resumo, logo abaixo dela ('resumo'). As duas contas diferem de propósito nas notas
- * fiscais: aqui elas entram com as categorias que o Resumo põe em outras barras (limpeza, higiene, papel e bebê
- * em "Limpeza e higiene", pet em "Pet", e os itens "Outros" em "Outros"), e sem os remédios. Os gastos avulsos e
- * as contas pagas lançados como Mercado contam nos dois. No mês corrente, o que tem data depois de hoje fica de fora
- * daqui (o Resumo conta); num mês passado não há nada assim, e a frase não fala disso. No Resumo, "aqui" seria o
- * próprio Resumo: lá a frase diz o nome da tela, "no Mercado do mês", e "lá".
- */
-/**
  * A linha do Mercado do mês no Resumo de Finanças, sem as notas na mão: onde ver o mês por inteiro (a linha não
  * abre a tela, que tem uma entrada só, em Compras → Notas).
  */
 export const MARKET_MONTH_WHERE = 'Por categoria, por item e por mercado, em Compras > Notas';
 
-export function marketVsSummary(month: string, today: string, where: 'mes' | 'resumo'): string {
+/**
+ * Por que o total do mercado não é a barra "Mercado" do Resumo, em duas frases: a tela do mês diz no pé (`where`
+ * 'mes'), e a entrada no Resumo, logo abaixo dela ('resumo'). As duas contas diferem de propósito nas notas
+ * fiscais: aqui elas entram com as categorias que o Resumo põe em outras barras (limpeza, higiene, papel e bebê
+ * em "Limpeza e higiene", pet em "Pet", e os itens "Outros" em "Outros"), e sem os remédios. Os gastos avulsos e
+ * as contas pagas lançados como Mercado contam nos dois. A data não é diferença: no mês corrente as duas contam até
+ * hoje (countedRange), e a frase não fala disso. No Resumo, "aqui" seria o próprio Resumo: lá a frase diz o nome da
+ * tela, "no Mercado do mês", e "lá".
+ */
+export function marketVsSummary(where: 'mes' | 'resumo'): string {
   const start = where === 'mes' ? 'Diferente da barra “Mercado” do Resumo: aqui' : 'Diferente da barra “Mercado”: no Mercado do mês';
   const there = where === 'mes' ? '' : ' lá';
-  const later = today.slice(0, 7) === month ? ', e o que tem data depois de hoje fica de fora' : '';
   return (
     `${start} as notas fiscais entram com limpeza, higiene, papel, bebê, pet e os itens de “Outros”, sem remédio. ` +
-    `Os gastos avulsos e as contas pagas lançados como Mercado também contam${there}${later}.`
+    `Os gastos avulsos e as contas pagas lançados como Mercado também contam${there}.`
   );
 }
 
