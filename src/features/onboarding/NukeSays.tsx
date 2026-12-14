@@ -28,8 +28,14 @@ export function useNukeTalk(line: NukeLine): { state: NukeMoodName; talking: boo
   const spoken = spokenText(line);
   const reduceMotion = useReduceMotion();
   const talkMs = nukeTalkMs(spoken, reduceMotion !== false);
-  // A última fala que ele terminou de dizer: outra fala (ou a mesma de novo depois de outra) fala de novo.
+  // A fala na tela e a última que ele terminou de dizer. Quando a fala muda (também de volta para uma anterior, mesmo
+  // que ele tenha sido cortado no meio dela), ele fala de novo; só o humor mudar (o oops do código) não faz falar.
+  const [shown, setShown] = useState(spoken);
   const [said, setSaid] = useState<string | null>(null);
+  if (shown !== spoken) {
+    setShown(spoken);
+    setSaid(null);
+  }
   const talking = talkMs > 0 && said !== spoken;
   useEffect(() => {
     if (!talking) return;
@@ -80,21 +86,18 @@ function Bubble({ line, layout, on }: { line: NukeLine; layout: NukeSaysLayout; 
   const stacked = layout === 'stacked';
   const sheet = on === 'sheet';
   const fill = sheet ? c.surfaceAlt : c.glass;
-  // O vidro tem borda de 1 (a de cima e a da esquerda, de luz); o balão do menu, nenhuma. O biquinho sai da borda.
-  const border = sheet ? 0 : 1;
-  const edge = sheet ? null : c.glassBorder;
   const align = stacked ? styles.center : null;
+  // O vidro tem borda de 1 (a de luz em cima e à esquerda). Do lado do biquinho o balão fica sem borda: com ela, a linha
+  // atravessaria a base do biquinho (no tema Noite ela aparece), e ele pareceria um triângulo colado, não parte do balão.
   return (
-    <View style={[styles.bubble, stacked ? styles.bubbleStacked : styles.bubbleSide, sheet ? { backgroundColor: fill } : glass]}>
-      <View
-        aria-hidden
-        pointerEvents="none"
-        style={
-          stacked
-            ? [styles.tailUp, { top: -(TAIL.out + border) }]
-            : [styles.tailLeft, { left: -(TAIL.out + border) }]
-        }>
-        <Tail up={stacked} fill={fill} edge={edge} />
+    <View
+      style={[
+        styles.bubble,
+        stacked ? styles.bubbleStacked : styles.bubbleSide,
+        sheet ? { backgroundColor: fill } : [glass, stacked ? styles.noTopEdge : styles.noLeftEdge],
+      ]}>
+      <View aria-hidden pointerEvents="none" style={stacked ? styles.tailUp : styles.tailLeft}>
+        <Tail up={stacked} fill={fill} />
       </View>
       {line.title ? (
         <Text variant="heading" accessibilityRole="header" style={align}>
@@ -110,13 +113,13 @@ function Bubble({ line, layout, on }: { line: NukeLine; layout: NukeSaysLayout; 
   );
 }
 
-/** O biquinho: um triângulo da cor do balão, com a borda de luz nos dois lados de fora (no vidro). */
-function Tail({ up, fill, edge }: { up: boolean; fill: string; edge: string | null }) {
+/** O biquinho: um triângulo da cor do balão, sem contorno, encostado no lado do balão que não tem borda. */
+function Tail({ up, fill }: { up: boolean; fill: string }) {
   const { base, out } = TAIL;
-  const d = up ? `M0.5 ${out} L${base / 2} 0.5 L${base - 0.5} ${out}` : `M${out} 0.5 L0.5 ${base / 2} L${out} ${base - 0.5}`;
+  const d = up ? `M0 ${out} L${base / 2} 0 L${base} ${out} Z` : `M${out} 0 L0 ${base / 2} L${out} ${base} Z`;
   return (
     <Svg width={up ? base : out} height={up ? out : base} viewBox={`0 0 ${up ? base : out} ${up ? out : base}`}>
-      <Path d={d} fill={fill} stroke={edge ?? 'none'} strokeWidth={edge ? 1 : 0} strokeLinejoin="round" />
+      <Path d={d} fill={fill} />
     </Svg>
   );
 }
@@ -129,7 +132,9 @@ const styles = StyleSheet.create({
   // Em cima: o balão abraça o texto, no meio, até a largura da coluna (e não mais que BUBBLE_MAX_WIDTH).
   bubbleStacked: { alignSelf: 'center', maxWidth: BUBBLE_MAX_WIDTH, marginTop: TAIL.out - space.xs },
   bubbleSide: { flex: 1 },
-  tailUp: { position: 'absolute', left: '50%', marginLeft: -TAIL.base / 2 },
-  tailLeft: { position: 'absolute', top: '50%', marginTop: -TAIL.base / 2 },
+  noTopEdge: { borderTopWidth: 0 },
+  noLeftEdge: { borderLeftWidth: 0 },
+  tailUp: { position: 'absolute', top: -TAIL.out, left: '50%', marginLeft: -TAIL.base / 2 },
+  tailLeft: { position: 'absolute', left: -TAIL.out, top: '50%', marginTop: -TAIL.base / 2 },
   center: { textAlign: 'center' },
 });

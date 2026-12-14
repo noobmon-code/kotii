@@ -35,9 +35,11 @@ export function FirstListFlow({ onCatalog, onFinish }: { onCatalog: () => void; 
           <NukeSays line={FIRST_LIST_SAYS} layout="side" size={44} />
           <Row style={styles.actions}>
             <Button title={FIRST_LIST_CATALOG} icon="format-list-bulleted" variant="secondary" compact onPress={onCatalog} />
-            <View style={styles.flex} />
-            <Button title={FIRST_LIST_SKIP} variant="ghost" compact onPress={onFinish} />
-            <Button title={FIRST_LIST_DONE} compact onPress={() => (house ? setPart('convite') : onFinish())} />
+            {/* "Agora não" e "Pronto" quebram juntos, à direita: sozinho na linha de baixo, o "Pronto" ficava solto. */}
+            <Row style={styles.end}>
+              <Button title={FIRST_LIST_SKIP} variant="ghost" compact onPress={onFinish} />
+              <Button title={FIRST_LIST_DONE} compact onPress={() => (house ? setPart('convite') : onFinish())} />
+            </Row>
           </Row>
         </View>
       )}
@@ -56,6 +58,6 @@ export function FirstListFlow({ onCatalog, onFinish }: { onCatalog: () => void; 
 
 const styles = StyleSheet.create({
   banner: { gap: space.md },
-  actions: { flexWrap: 'wrap', alignItems: 'center' },
-  flex: { flex: 1 },
+  actions: { flexWrap: 'wrap', alignItems: 'center', rowGap: space.sm },
+  end: { marginLeft: 'auto', alignItems: 'center' },
 });

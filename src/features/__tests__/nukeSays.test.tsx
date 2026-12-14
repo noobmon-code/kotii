@@ -6,6 +6,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { codeSays, nukeTalkMs, spokenText, welcomeSays, type NukeLine } from '@/domain/onboarding';
 import { NukeSays } from '@/features/onboarding/NukeSays';
 import { NukeLive } from '@/ui/NukeLive';
+import { forgetReduceMotionAnswer } from '@/ui/reduceMotion';
 
 // "O Nuke diz" (features/onboarding/NukeSays): quando a fala aparece ou muda, ele fala (o humor 'talk') pelo tempo
 // da regra (domain/onboarding) e depois assenta no humor do passo. Com "reduzir movimento", ou enquanto o aparelho
@@ -27,6 +28,7 @@ let renderer: ReactTestRenderer | undefined;
 
 beforeEach(() => {
   mockNukeProps.length = 0;
+  forgetReduceMotionAnswer();
   jest.useFakeTimers();
 });
 
@@ -117,6 +119,32 @@ describe('o Nuke fala e depois assenta', () => {
     expect(states()).not.toContain('talk');
     expect(nuke().state).toBe('joy');
     expect(nuke().gaze).toBeNull();
+  });
+
+  it('o próximo balão já sabe a resposta do aparelho: fala desde o primeiro desenho, sem passar pelo humor', async () => {
+    reduceMotion(false);
+    await mount(<NukeSays line={welcomeSays(false)} />);
+    await act(async () => renderer?.unmount());
+    mockNukeProps.length = 0;
+    reduceMotion('sem resposta');
+    await mount(<NukeSays line={welcomeSays(true)} />);
+    expect(states()[0]).toBe('talk');
+  });
+
+  it('uma fala cortada no meio fala de novo quando volta (o passo de antes, pelo "Voltar")', async () => {
+    reduceMotion(false);
+    const first = welcomeSays(false);
+    const other = codeSays(false);
+    await mount(<NukeSays line={first} />);
+    await wait(nukeTalkMs(spokenText(first), false));
+    expect(nuke().state).toBe('joy');
+    await act(async () => renderer!.update(<NukeSays line={other} />));
+    expect(nuke().state).toBe('talk');
+    await wait(100);
+    await act(async () => renderer!.update(<NukeSays line={first} />));
+    expect(nuke().state).toBe('talk');
+    await wait(nukeTalkMs(spokenText(first), false));
+    expect(nuke().state).toBe('joy');
   });
 
   it('enquanto o aparelho não respondeu, também não começa a falar', async () => {

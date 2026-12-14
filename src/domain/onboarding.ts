@@ -163,7 +163,7 @@ export const CODE_NOTHING_TO_PASTE = 'Copie a mensagem do convite (ou só o cód
 /** Depois de entrar na casa pelo código: agora a pessoa é moradora, e o nome da casa já pode aparecer. */
 export const JOINED_TITLE = 'Pronto, você entrou na casa!';
 export function joinedText(houseName: string): string {
-  return `Agora "${houseName}" é sua também. Já trouxe para cá as listas, as tarefas, a saúde e o que mais a casa tiver.`;
+  return `Agora você também faz parte de "${houseName}". Já trouxe para cá as listas, as tarefas, a saúde e o que mais a casa tiver.`;
 }
 export function joinedSays(houseName: string): NukeLine {
   return { title: JOINED_TITLE, text: joinedText(houseName), mood: 'joy' };

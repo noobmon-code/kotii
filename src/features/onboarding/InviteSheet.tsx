@@ -88,7 +88,8 @@ export function InviteSheet({
   return (
     <ActionSheet visible={visible} actions={actions} cancelLabel={INVITE_SKIP} onClose={onClose} onClosed={onClosed}>
       <NukeSays line={INVITE_SAYS} layout="side" on="sheet" />
-      <View style={[styles.code, { backgroundColor: c.surfaceAlt }]}>
+      {/* Com borda e sem fundo: cheio, ele seria um segundo balão igual ao do Nuke, logo embaixo. */}
+      <View style={[styles.code, { borderColor: c.ring }]}>
         <Text variant="small">Código da casa</Text>
         <Text variant="title" selectable style={styles.letters}>
           {house.invite_code}
@@ -99,6 +100,6 @@ export function InviteSheet({
 }
 
 const styles = StyleSheet.create({
-  code: { alignItems: 'center', gap: space.xs, padding: space.md, borderRadius: radius.md },
+  code: { alignItems: 'center', gap: space.xs, padding: space.md, borderRadius: radius.md, borderWidth: 1 },
   letters: { letterSpacing: 6 },
 });
