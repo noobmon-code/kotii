@@ -2,21 +2,40 @@ import { describe, expect, it } from '@jest/globals';
 
 import * as onboarding from '../onboarding';
 import {
+  CHOICE_SAYS,
   CODE_HINT,
+  codeSays,
+  confirmEmailSays,
+  FIRST_LIST_SAYS,
+  HOUSE_SAYS,
+  INSTALL_IOS_WHY,
+  installSays,
   INVITE_COPY_FAILED,
+  INVITE_SAYS,
   inviteCodeFrom,
   inviteLink,
   inviteMessage,
   isInviteCode,
+  joinedSays,
   JOINED_WRONG,
+  NAME_SAYS,
+  NUKE_TALK_MAX_MS,
+  NUKE_TALK_MIN_MS,
+  NUKE_TALK_MS_PER_CHAR,
+  nukeTalkMs,
+  type NukeLine,
   PENDING_INVITE_DAYS,
   pendingInviteValid,
   readDisplayName,
   readHouseName,
   readInviteCode,
   resendLabel,
+  SIGN_IN_SAYS,
+  SIGN_UP_SAYS,
+  spokenText,
   typedInviteCode,
   welcomeLines,
+  welcomeSays,
 } from '../onboarding';
 import { PROFILE_NAME_MAX } from '../profile';
 
@@ -137,5 +156,104 @@ describe('os campos', () => {
   it('reenviar mostra a espera', () => {
     expect(resendLabel(0)).toBe('Reenviar o e-mail');
     expect(resendLabel(12)).toBe('Reenviar o e-mail em 12 s');
+  });
+});
+
+describe('a fala do Nuke', () => {
+  it('cresce com o tamanho da fala, entre o mínimo e o máximo', () => {
+    expect(nukeTalkMs('Oi.', false)).toBe(NUKE_TALK_MIN_MS);
+    const medium = 'a'.repeat(50);
+    expect(nukeTalkMs(medium, false)).toBe(50 * NUKE_TALK_MS_PER_CHAR);
+    expect(nukeTalkMs('a'.repeat(60), false)).toBeGreaterThan(nukeTalkMs(medium, false));
+    expect(nukeTalkMs('a'.repeat(500), false)).toBe(NUKE_TALK_MAX_MS);
+  });
+
+  it('com "reduzir movimento" (ou ainda sem saber), sem texto ou só com espaços, não fala', () => {
+    expect(nukeTalkMs('Oi, eu sou o Nuke.', true)).toBe(0);
+    expect(nukeTalkMs('', false)).toBe(0);
+    expect(nukeTalkMs('   \n ', false)).toBe(0);
+  });
+
+  it('conta letras, não espaços repetidos nem pedaços de um caractere', () => {
+    expect(nukeTalkMs(`${'a'.repeat(40)}     ${'b'.repeat(40)}`, false)).toBe(81 * NUKE_TALK_MS_PER_CHAR);
+    expect(nukeTalkMs('ã'.normalize('NFC').repeat(40), false)).toBe(40 * NUKE_TALK_MS_PER_CHAR);
+  });
+
+  it('a fala é a frase principal e a seguinte, numa linha', () => {
+    expect(spokenText({ title: ' Oi,  eu sou o Nuke. ', text: 'Eu ajudo.\n' })).toBe('Oi, eu sou o Nuke. Eu ajudo.');
+    expect(spokenText({ text: 'Só o texto.' })).toBe('Só o texto.');
+    expect(spokenText({ title: '  ', text: 'Sem título.' })).toBe('Sem título.');
+    expect(spokenText({})).toBe('');
+  });
+});
+
+describe('o que o Nuke diz em cada passo', () => {
+  const lines: Record<string, NukeLine> = {
+    boasVindas: welcomeSays(false),
+    convidado: welcomeSays(true),
+    criarConta: SIGN_UP_SAYS,
+    entrar: SIGN_IN_SAYS,
+    confirmar: confirmEmailSays('ana@exemplo.com'),
+    nome: NAME_SAYS,
+    escolha: CHOICE_SAYS,
+    casa: HOUSE_SAYS,
+    codigo: codeSays(false),
+    codigoErrado: codeSays(true),
+    entrou: joinedSays('Casa da Ana'),
+    primeiraLista: FIRST_LIST_SAYS,
+    convite: INVITE_SAYS,
+    telaDeInicio: installSays(false),
+    telaDeInicioIphone: installSays(true),
+  };
+
+  it('cada um tem o que dizer e termina num humor do passo ("talk" é só enquanto fala)', () => {
+    for (const [step, line] of Object.entries(lines)) {
+      expect([step, spokenText(line).length > 0]).toEqual([step, true]);
+      expect([step, line.mood]).not.toEqual([step, 'talk']);
+    }
+  });
+
+  it('sem emoji e com poucos pontos de exclamação', () => {
+    for (const [step, line] of Object.entries(lines)) {
+      const spoken = spokenText(line);
+      expect([step, /\p{Extended_Pictographic}/u.test(spoken)]).toEqual([step, false]);
+      expect([step, (spoken.match(/!/g) ?? []).length <= 1]).toEqual([step, true]);
+    }
+  });
+
+  it('ele se apresenta só nas boas-vindas', () => {
+    const introduces = Object.entries(lines)
+      .filter(([, line]) => /eu sou o Nuke/i.test(spokenText(line)))
+      .map(([step]) => step);
+    expect(introduces).toEqual(['boasVindas', 'convidado']);
+  });
+
+  it('nada do que os textos de antes diziam se perde', () => {
+    expect(spokenText(lines.boasVindas)).toContain('casa em ordem, sem esforço');
+    expect(spokenText(lines.convidado)).toContain('convite');
+    expect(spokenText(lines.convidado)).toContain('o código do convite já vem preenchido');
+    const confirm = spokenText(lines.confirmar);
+    for (const fact of ['ana@exemplo.com', 'link de confirmação', 'entrar com o e-mail e a senha', 'alguns minutos', 'spam']) {
+      expect([fact, confirm.includes(fact)]).toEqual([fact, true]);
+    }
+    expect(spokenText(lines.nome)).toContain('outros moradores');
+    expect(spokenText(lines.codigo)).toContain('Configurações → Convidar');
+    expect(spokenText(lines.entrou)).toContain('"Casa da Ana"');
+    expect(spokenText(lines.entrou)).toContain('listas, as tarefas, a saúde');
+    expect(spokenText(lines.primeiraLista)).toContain('Quem você chamar vai ver e marcar na hora');
+    expect(spokenText(lines.telaDeInicio)).toContain('tela cheia');
+    expect(spokenText(lines.telaDeInicio)).toContain('internet fraca');
+    expect(lines.telaDeInicioIphone.text).toBe(INSTALL_IOS_WHY);
+  });
+
+  it('humores: alegre ao se apresentar e ao entrar na casa, pensando na escolha e no e-mail, "ops" depois de um código errado', () => {
+    expect(lines.boasVindas.mood).toBe('joy');
+    expect(lines.convidado.mood).toBe('joy');
+    expect(lines.entrar.mood).toBe('joy');
+    expect(lines.entrou.mood).toBe('joy');
+    expect(lines.escolha.mood).toBe('think');
+    expect(lines.confirmar.mood).toBe('think');
+    expect(lines.codigo.mood).toBe('idle');
+    expect(lines.codigoErrado.mood).toBe('oops');
   });
 });

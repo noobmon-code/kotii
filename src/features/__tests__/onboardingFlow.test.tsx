@@ -17,6 +17,7 @@ import {
   CHOICE_TITLE,
   CODE_TITLE,
   CONFIRM_EMAIL_DONE,
+  CONFIRM_EMAIL_HEADING,
   CONFIRM_EMAIL_NOT_YET,
   CONFIRM_EMAIL_RESENT,
   CONFIRM_EMAIL_TITLE,
@@ -25,7 +26,7 @@ import {
   FIRST_LIST_SKIP,
   FIRST_LIST_TEXT,
   HOUSE_PLACE_ROW,
-  HOUSE_TITLE,
+  HOUSE_SAYS,
   INSTALL_IOS_OK,
   INSTALL_IOS_SIGN_IN,
   INSTALL_TITLE,
@@ -44,7 +45,9 @@ import {
   PASSWORD_HINT,
   PREVIEW_NOTICE,
   PREVIEW_ONLY_ADMINS,
+  SIGN_IN_SAYS,
   SIGN_IN_TITLE,
+  SIGN_UP_SAYS,
   SIGN_UP_TITLE,
   SWITCH_TO_SIGN_UP,
   WELCOME_CREATE,
@@ -53,6 +56,8 @@ import {
   welcomeLines,
 } from '@/domain/onboarding';
 import { FirstListFlow } from '@/features/onboarding/FirstListFlow';
+import { InstallSheet } from '@/features/onboarding/InstallSheet';
+import { InviteSheet } from '@/features/onboarding/InviteSheet';
 import { OnboardingContinuation } from '@/features/onboarding/OnboardingContinuation';
 import { FEATURES } from '@/lib/features';
 import { clearLinkNotice, setLinkNotice } from '@/lib/linkNotice';
@@ -172,6 +177,11 @@ const ICON_GLYPHS = new RegExp(
   'gu',
 );
 const page = () => rawText(renderer!.root).replace(ICON_GLYPHS, '');
+/** Os cabeçalhos da tela (a pergunta do Nuke no topo de cada passo é um deles). */
+const headers = () =>
+  renderer!.root
+    .findAll((node) => typeof node.type === 'string' && node.props.accessibilityRole === 'header')
+    .map((node) => rawText(node));
 
 async function settle() {
   for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -209,7 +219,8 @@ const pressText = async (label: string) => {
   await act(async () => node.props.onPress());
   await settle();
 };
-const sheet = (title: string) => renderer!.root.findAll((n) => n.props.title === title && typeof n.props.onClose === 'function')[0];
+/** O convite ou a tela de início, que a faixa monta fechados (o topo deles é o Nuke falando, sem título no menu). */
+const sheet = (type: typeof InviteSheet | typeof InstallSheet) => renderer!.root.findAllByType(type)[0];
 /**
  * O relógio e o setInterval de mentira, para a espera do "Reenviar o e-mail" (useResendWait); o setTimeout segue de
  * verdade, porque o settle espera por ele.
@@ -269,6 +280,8 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
   it('o nome primeiro, sozinho; sem ele, a tela diz o que falta', async () => {
     await mount(<WelcomeScreen />);
     expect(page()).toContain(NAME_TITLE);
+    // A pergunta é o Nuke falando, e continua sendo o cabeçalho da tela.
+    expect(headers()).toContain(NAME_TITLE);
     await press('Continuar');
     expect(notify).toHaveBeenCalledWith(NAME_TITLE, expect.any(String));
     expect(page()).not.toContain(CHOICE_TITLE);
@@ -279,8 +292,10 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
     await type('Seu nome', ' Ana ');
     await press('Continuar');
     expect(page()).toContain(CHOICE_TITLE);
+    expect(headers()).toContain(CHOICE_TITLE);
     await choose(CHOICE_NEW);
-    expect(page()).toContain(HOUSE_TITLE);
+    expect(page()).toContain(HOUSE_SAYS.title);
+    expect(headers()).toContain(HOUSE_SAYS.title);
     // O lugar é opcional: fica numa linha até a pessoa abrir.
     expect(page()).toContain(HOUSE_PLACE_ROW.title);
     expect(field('CEP')).toBeUndefined();
@@ -299,6 +314,7 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
     await press('Continuar');
     await choose(CHOICE_INVITE);
     expect(page()).toContain(CODE_TITLE);
+    expect(headers()).toContain(CODE_TITLE);
     await type('Código de convite', 'km2-p9q');
     await press('Entrar na casa');
     expect(calls('join_household')).toEqual([['join_household', { p_invite_code: 'KM2P9Q', p_display_name: 'Bia' }]]);
@@ -417,6 +433,8 @@ describe('o passo seguinte, na tela Hoje', () => {
     await mount(<OnboardingContinuation />);
     expect(page()).toContain(JOINED_TITLE);
     expect(page()).toContain(joinedText('Casa da Ana'));
+    // No menu, o Nuke fala ao lado do balão; a frase dele é o título do menu para o leitor de tela.
+    expect(headers()).toContain(JOINED_TITLE);
     await pressText(JOINED_OK);
     expect(page()).not.toContain(JOINED_TITLE);
     expect(await AsyncStorage.getItem('kotii:onboarding-next:h1')).toBeNull();
@@ -493,9 +511,12 @@ describe('a faixa da primeira lista', () => {
     const onFinish = jest.fn();
     await mount(<FirstList onFinish={onFinish} />);
     expect(page()).toContain(FIRST_LIST_TEXT);
-    expect(sheet(INVITE_TITLE).props.visible).toBe(false);
+    expect(sheet(InviteSheet).props.visible).toBe(false);
     await press(FIRST_LIST_DONE);
-    expect(sheet(INVITE_TITLE).props.visible).toBe(true);
+    expect(sheet(InviteSheet).props.visible).toBe(true);
+    // O Nuke pergunta, no balão do menu.
+    expect(page()).toContain(INVITE_TITLE);
+    expect(headers()).toContain(INVITE_TITLE);
     expect(page()).toContain('KM2P9Q');
     expect(page()).toContain(INVITE_WHATSAPP);
     await pressInSheet(INVITE_SKIP);
@@ -552,7 +573,8 @@ describe('a faixa da primeira lista', () => {
     await press(FIRST_LIST_DONE);
     await pressInSheet(INVITE_SKIP);
     expect(onFinish).not.toHaveBeenCalled();
-    expect(sheet(INSTALL_TITLE).props.visible).toBe(true);
+    expect(sheet(InstallSheet).props.visible).toBe(true);
+    expect(page()).toContain(INSTALL_TITLE);
     expect(page()).toContain(INSTALL_IOS_SIGN_IN);
     await pressInSheet(INSTALL_IOS_OK);
     expect(onFinish).toHaveBeenCalledTimes(1);
@@ -563,7 +585,7 @@ describe('a faixa da primeira lista', () => {
     await mount(<FirstListFlow onCatalog={jest.fn()} onFinish={onFinish} />);
     await press(FIRST_LIST_SKIP);
     expect(onFinish).toHaveBeenCalledTimes(1);
-    expect(sheet(INVITE_TITLE).props.visible).toBe(false);
+    expect(sheet(InviteSheet).props.visible).toBe(false);
   });
 });
 
@@ -652,17 +674,22 @@ describe('a prévia do começo (para quem mantém o app)', () => {
     await mount(<OnboardingPreviewScreen />);
     expect(page()).toContain(PREVIEW_NOTICE);
     expect(page()).toContain(WELCOME_TITLE);
+    // O Nuke se apresenta no topo, e a frase dele é o cabeçalho; as três linhas ficam na voz do app.
+    expect(headers()).toContain(WELCOME_TITLE);
     for (const line of welcomeLines(FEATURES.finance)) expect(page()).toContain(line.text);
     await press(WELCOME_CREATE);
+    expect(headers()).toContain(SIGN_UP_SAYS.title);
     expect(page()).toContain(PASSWORD_HINT);
     await type('E-mail', 'nova@exemplo.com');
     await type('Senha', 'segredo1');
     await press(SIGN_UP_TITLE);
     expect(page()).toContain(confirmEmailText('nova@exemplo.com'));
+    expect(headers()).toContain(CONFIRM_EMAIL_HEADING);
     // Como a conta de verdade: a espera para reenviar já começa com a conta criada.
     expect(button('Reenviar o e-mail em 60 s').props.disabled).toBe(true);
     await press(CONFIRM_EMAIL_DONE);
     expect(page()).toContain(SIGN_IN_TITLE);
+    expect(headers()).toContain(SIGN_IN_SAYS.title);
     await press(SIGN_IN_TITLE);
     expect(mockAuth.signUp).not.toHaveBeenCalled();
     expect(mockAuth.resend).not.toHaveBeenCalled();
@@ -712,7 +739,7 @@ describe('as boas-vindas e a conta (entrar, com a chave ligada)', () => {
     await type('Senha', 'segredo1');
     await press(SIGN_UP_TITLE);
     expect(mockAuth.signUp).toHaveBeenCalledWith({ email: 'nova@exemplo.com', password: 'segredo1' });
-    expect(page()).toContain(CONFIRM_EMAIL_TITLE);
+    expect(page()).toContain(CONFIRM_EMAIL_HEADING);
     expect(page()).toContain(confirmEmailText('nova@exemplo.com'));
     // O e-mail acabou de sair: o Supabase recusa outro antes de 60 s, então a espera começa com a conta criada (um
     // "Reenviar" logo de cara não mandaria nada e diria "Mandamos de novo").

@@ -5,7 +5,7 @@ import { useIsAppAdmin } from '@/data/appDashboard';
 import { PASSWORD_MIN, PREVIEW_NOTICE, PREVIEW_ONLY_ADMINS, PREVIEW_TITLE } from '@/domain/onboarding';
 import { AccountForm, ConfirmEmailStep, useResendWait } from '@/features/onboarding/AccountForm';
 import { HouseSetupFlow } from '@/features/onboarding/HouseSetupFlow';
-import { PreviewNotice } from '@/features/onboarding/OnboardingHero';
+import { PreviewNotice } from '@/features/onboarding/PreviewNotice';
 import { WelcomeStep } from '@/features/onboarding/WelcomeStep';
 import { useHousehold } from '@/lib/auth';
 import { turnOnOnboardingPreview } from '@/lib/onboarding';

@@ -5,14 +5,15 @@ import { StyleSheet, View } from 'react-native';
 import {
   CONFIRM_EMAIL_CHANGE,
   CONFIRM_EMAIL_DONE,
-  CONFIRM_EMAIL_TITLE,
-  confirmEmailText,
+  confirmEmailSays,
   HIDE_PASSWORD,
   PASSWORD_HINT,
   RESEND_SECONDS,
   resendLabel,
   SHOW_PASSWORD,
+  SIGN_IN_SAYS,
   SIGN_IN_TITLE,
+  SIGN_UP_SAYS,
   SIGN_UP_TITLE,
   SWITCH_TO_SIGN_UP,
   WELCOME_SIGN_IN,
@@ -21,12 +22,12 @@ import { TERMS_CONSENT, TERMS_TITLE } from '@/domain/terms';
 import { Button, Text, TextField } from '@/ui/primitives';
 import { space } from '@/ui/theme';
 
-import { OnboardingHero } from './OnboardingHero';
+import { NukeSays } from './NukeSays';
 
 export type AccountMode = 'entrar' | 'criar';
 
 /**
- * Criar a conta ou entrar, um de cada vez (sem o seletor de antes): o título diz qual é, a senha pode ser mostrada, a
+ * Criar a conta ou entrar, um de cada vez (sem o seletor de antes): o Nuke diz qual é, a senha pode ser mostrada, a
  * regra dela aparece antes do erro, e um botão leva ao outro. O que acontece no toque é de quem usa (a tela de entrar
  * fala com o Supabase; a prévia só segue).
  */
@@ -56,7 +57,7 @@ export function AccountForm({
   const creating = mode === 'criar';
   return (
     <View style={styles.form}>
-      <OnboardingHero size={88} title={creating ? SIGN_UP_TITLE : SIGN_IN_TITLE} />
+      <NukeSays line={creating ? SIGN_UP_SAYS : SIGN_IN_SAYS} />
       <TextField
         label="E-mail"
         value={email}
@@ -139,7 +140,7 @@ export function ConfirmEmailStep({
 }) {
   return (
     <View style={styles.form}>
-      <OnboardingHero mood="think" title={CONFIRM_EMAIL_TITLE} text={confirmEmailText(email)} />
+      <NukeSays line={confirmEmailSays(email)} />
       <Button title={CONFIRM_EMAIL_DONE} onPress={onDone} disabled={busy} />
       <Button
         title={resendLabel(resendWait)}

@@ -1,37 +1,25 @@
 import { router } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 
-import {
-  INVITED_TEXT,
-  INVITED_TITLE,
-  WELCOME_CREATE,
-  WELCOME_SIGN_IN,
-  WELCOME_TITLE,
-  welcomeLines,
-} from '@/domain/onboarding';
+import { WELCOME_CREATE, WELCOME_SIGN_IN, welcomeLines, welcomeSays } from '@/domain/onboarding';
 import { TERMS_TITLE } from '@/domain/terms';
 import { FEATURES } from '@/lib/features';
+import { Logo } from '@/ui/art';
 import { IconArt } from '@/ui/iconArt';
 import { Button, Card, Row, Text } from '@/ui/primitives';
 import { space } from '@/ui/theme';
 
-import { OnboardingHero } from './OnboardingHero';
+import { NukeSays } from './NukeSays';
 
 /**
- * As boas-vindas de quem nunca entrou neste aparelho: o que o Kotii faz, em três linhas com as artes dos atalhos da
- * Hoje, e as duas portas (criar a conta ou entrar). Quem chegou por um link de convite vê o convite no lugar do
- * título. Não pede nada.
+ * As boas-vindas de quem nunca entrou neste aparelho: a marca, o Nuke se apresentando (a única vez), o que o Kotii faz
+ * em três linhas com as artes dos atalhos da Hoje (na voz do app) e as duas portas (criar a conta ou entrar). Quem
+ * chegou por um link de convite ouve do Nuke que há um convite e que o código já vem preenchido. Não pede nada.
  */
 export function WelcomeStep({ invited, onCreate, onSignIn }: { invited: boolean; onCreate: () => void; onSignIn: () => void }) {
   return (
     <View style={styles.step}>
-      <OnboardingHero
-        mood={invited ? 'joy' : 'idle'}
-        size={132}
-        logo
-        title={invited ? INVITED_TITLE : WELCOME_TITLE}
-        text={invited ? INVITED_TEXT : undefined}
-      />
+      <NukeSays line={welcomeSays(invited)} size={112} top={<Logo size={32} />} />
       <Card style={styles.lines}>
         {welcomeLines(FEATURES.finance).map((line) => (
           <Row key={line.art} style={styles.line}>

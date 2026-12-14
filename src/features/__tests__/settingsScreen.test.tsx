@@ -146,6 +146,8 @@ jest.mock('@/data/longCycle', () => ({ useLongCycleSettings: () => ({ data: mock
 jest.mock('@/ui/dialogs', () => ({ confirmAction: jest.fn(), notify: jest.fn() }));
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), navigate: jest.fn() }, useFocusEffect: () => undefined }));
 jest.mock('@/ui/Backdrop', () => ({ Backdrop: () => null }));
+// O convite e o passo seguinte do começo (features/onboarding) têm o Nuke vivo, do reanimated, que não roda aqui.
+jest.mock('@/ui/NukeLive', () => ({ NukeLive: () => null }));
 jest.mock('expo-image', () => ({ Image: () => null }));
 
 let renderer: ReactTestRenderer | undefined;
