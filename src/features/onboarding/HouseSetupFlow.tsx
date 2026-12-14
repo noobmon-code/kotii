@@ -8,19 +8,17 @@ import { PLACE_NOT_SAVED_TITLE, placeNotSavedMessage } from '@/domain/housePlace
 import {
   CHOICE_INVITE,
   CHOICE_NEW,
-  CHOICE_TITLE,
-  CODE_HINT,
+  CHOICE_SAYS,
   CODE_JOIN,
   CODE_NOTHING_TO_PASTE,
   CODE_PASTE,
-  CODE_TITLE,
+  codeSays,
   HOUSE_CREATE,
   HOUSE_PLACE_ROW,
   HOUSE_PLACEHOLDER,
-  HOUSE_TITLE,
+  HOUSE_SAYS,
   inviteCodeFrom,
-  NAME_HINT,
-  NAME_TITLE,
+  NAME_SAYS,
   readDisplayName,
   readHouseName,
   readInviteCode,
@@ -35,13 +33,14 @@ import { FeatureCard } from '@/ui/FeatureCard';
 import { Button, Icon, IconBadge, ListCard, ListRow, TextField } from '@/ui/primitives';
 import { space } from '@/ui/theme';
 
-import { OnboardingHero } from './OnboardingHero';
+import { NukeSays } from './NukeSays';
 
 type Step = 'nome' | 'escolha' | 'casa' | 'codigo';
 
 /**
  * O começo depois da conta, sem casa ainda: o nome (uma pergunta só), "Alguém da sua casa já usa o Kotii?" e então o
- * nome da casa (com o lugar fechado numa linha, porque é opcional) ou o código do convite. Quem chegou por um link de
+ * nome da casa (com o lugar fechado numa linha, porque é opcional) ou o código do convite. Em cada passo, quem pergunta
+ * é o Nuke (NukeSays); depois de um código que não deu certo, ele fica em "ops". Quem chegou por um link de
  * convite pula a pergunta: o código já vem preenchido. Entrar com o código é direto, sem esperar ninguém, e nada da
  * casa aparece antes (domain/onboarding).
  *
@@ -145,7 +144,7 @@ export function HouseSetupFlow({
   if (step === 'nome') {
     return (
       <View style={styles.step}>
-        <OnboardingHero mood="talk" title={NAME_TITLE} text={NAME_HINT} />
+        <NukeSays line={NAME_SAYS} />
         <TextField
           label="Seu nome"
           value={displayName}
@@ -165,7 +164,7 @@ export function HouseSetupFlow({
   if (step === 'escolha') {
     return (
       <View style={styles.step}>
-        <OnboardingHero title={CHOICE_TITLE} />
+        <NukeSays line={CHOICE_SAYS} />
         <FeatureCard gradient="pessego" title={CHOICE_NEW.title} subtitle={CHOICE_NEW.subtitle} onPress={() => setStep('casa')} />
         <FeatureCard gradient="caramelo" title={CHOICE_INVITE.title} subtitle={CHOICE_INVITE.subtitle} onPress={() => setStep('codigo')} />
         <Button title="Voltar" variant="ghost" compact onPress={() => setStep('nome')} />
@@ -177,7 +176,7 @@ export function HouseSetupFlow({
   if (step === 'casa') {
     return (
       <View style={styles.step}>
-        <OnboardingHero size={88} title={HOUSE_TITLE} />
+        <NukeSays line={HOUSE_SAYS} />
         <TextField
           label="Nome da casa"
           value={houseName}
@@ -209,7 +208,7 @@ export function HouseSetupFlow({
 
   return (
     <View style={styles.step}>
-      <OnboardingHero size={88} mood={failed ? 'oops' : 'idle'} title={CODE_TITLE} text={CODE_HINT} />
+      <NukeSays line={codeSays(failed)} />
       <TextField
         label="Código de convite"
         value={code}

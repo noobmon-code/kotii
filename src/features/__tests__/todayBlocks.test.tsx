@@ -8,7 +8,6 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import TodayScreen from '@/app/(tabs)/index';
 import { toTimestamp } from '@/domain/health';
 import { FIRST_STEP_INVITE_BY_CODE, FIRST_STEP_INVITE_BY_LINK, FIRST_STEPS_TITLE } from '@/domain/firstSteps';
-import { INVITE_TITLE } from '@/domain/onboarding';
 import { ALL_CLEAR_TITLE, PANTRY_SHOWN, SUGGESTION_TITLES, TODAY_BLOCK_TITLES } from '@/domain/today';
 import {
   longCycleDayError,
@@ -20,6 +19,7 @@ import {
 import type { PurchaseRecord } from '@/domain/recentPurchases';
 import { FEATURES } from '@/lib/features';
 import type { Chore, Equipment, HomeDocument, Medication, PantryItem, Supply } from '@/lib/types';
+import { InviteSheet } from '@/features/onboarding/InviteSheet';
 import { SuggestionGroup } from '@/features/TodayBlocks';
 import { ActionSheet } from '@/ui/ActionSheet';
 import { notify } from '@/ui/dialogs';
@@ -250,6 +250,8 @@ jest.mock('@/features/TermsNotice', () => ({ TermsNoticeCard: () => null }));
 jest.mock('@/ui/dialogs', () => ({ notify: jest.fn(), confirmAction: jest.fn() }));
 jest.mock('@/ui/iconArt', () => ({ IconArt: () => null }));
 jest.mock('@/ui/Backdrop', () => ({ Backdrop: () => null }));
+// O convite e o passo seguinte do começo (features/onboarding) têm o Nuke vivo, do reanimated, que não roda aqui.
+jest.mock('@/ui/NukeLive', () => ({ NukeLive: () => null }));
 jest.mock('expo-image', () => ({ Image: () => null }));
 jest.mock('@expo/vector-icons/MaterialCommunityIcons', () => ({ __esModule: true, default: () => null }));
 
@@ -823,7 +825,7 @@ describe('os primeiros passos', () => {
 
   const step = (title: string) => section(FIRST_STEPS_TITLE)!.findAllByType(ListRow).find((row) => row.props.title === title)!;
   /** O convite (features/onboarding/InviteSheet), que a Hoje monta fechado. */
-  const inviteSheet = () => renderer!.root.findAll((node) => node.props.title === INVITE_TITLE && typeof node.props.onClose === 'function')[0];
+  const inviteSheet = () => renderer!.root.findAllByType(InviteSheet)[0];
 
   it('com o começo novo (como o app sai), "Convidar" abre o convite ali mesmo e "Pessoas e pets" abre o cadastro', async () => {
     await mount();

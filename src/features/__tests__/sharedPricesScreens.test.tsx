@@ -90,6 +90,8 @@ jest.mock('@/data/longCycle', () => ({ useLongCycleSettings: () => ({ data: null
 jest.mock('@/lib/reminders', () => ({ REMINDER_PLACE: 'neste celular' }));
 // Os desenhos animados (reanimated), o fundo e as imagens não entram no que se confere aqui.
 jest.mock('@/ui/Backdrop', () => ({ Backdrop: () => null }));
+// O convite e o passo seguinte do começo (features/onboarding) têm o Nuke vivo, do reanimated, que não roda aqui.
+jest.mock('@/ui/NukeLive', () => ({ NukeLive: () => null }));
 // A leitura do código de barras tem os testes dela (productBarcode*.test.tsx): aqui, como num banco ainda sem a tabela.
 jest.mock('@/features/ProductBarcode', () => ({ useProductBarcode: () => ({ available: false, start: () => undefined, element: null }) }));
 jest.mock('@/data/barcodes', () => ({ useBarcodes: () => ({ data: null }), useUnlinkBarcode: () => ({ mutate: () => undefined }) }));

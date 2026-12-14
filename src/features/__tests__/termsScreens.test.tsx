@@ -4,7 +4,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 
 import SignInScreen from '@/app/entrar';
 import TermsScreen from '@/app/termos';
-import { CONFIRM_EMAIL_TITLE, SIGN_IN_TITLE, SIGN_UP_TITLE, WELCOME_CREATE, WELCOME_SIGN_IN } from '@/domain/onboarding';
+import { CONFIRM_EMAIL_HEADING, SIGN_IN_TITLE, SIGN_UP_TITLE, WELCOME_CREATE, WELCOME_SIGN_IN } from '@/domain/onboarding';
 import { TERMS_CONSENT, TERMS_SECTIONS, TERMS_TITLE, termsVersionLabel } from '@/domain/terms';
 import { FEATURES } from '@/lib/features';
 
@@ -257,6 +257,6 @@ describe('tela de entrar (o começo novo, como o app sai)', () => {
     expect(mockAuth.signUp).toHaveBeenCalledTimes(2);
     expect(mockTerms.atSignIn).not.toHaveBeenCalled();
     // A confirmação do e-mail é uma tela (pelo link do e-mail; nenhum código).
-    expect(textOf(renderer!.root)).toContain(CONFIRM_EMAIL_TITLE);
+    expect(textOf(renderer!.root)).toContain(CONFIRM_EMAIL_HEADING);
   });
 });
