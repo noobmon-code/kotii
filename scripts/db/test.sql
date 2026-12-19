@@ -5817,7 +5817,7 @@ begin
   perform pg_temp.confirm_as_read(r, '[]');
   perform set_config('test.sp_receipt_photo', r::text, false);
 
-  -- Lida pela foto (20261219210200_shared_prices_qr_only.sql): o que a IA lê numa foto ninguém de fora confere,
+  -- Lida pela foto (20261219214809_shared_prices_qr_only.sql): o que a IA lê numa foto ninguém de fora confere,
   -- e uma foto montada punha preço falso na base aberta. Nada, mesmo com a leitura do servidor igual à nota.
   insert into public.receipts (store_id, purchased_at, access_key, source)
     values (s_ata, (d + time '09:00') at time zone 'America/Sao_Paulo', '352610' || ata || repeat('0', 23) || '5', 'ai') returning id into r;
@@ -7170,7 +7170,7 @@ begin
       'ITEM DA NOTA QR | MARIA DE SOUZA | 35 | ' || d
     ],
     'the CPF leaves the store name; only the QR code reads share';
-  -- Foto (20261219210200_shared_prices_qr_only.sql): nada, com ou sem chave, certa ou errada, com o mercado e o dia
+  -- Foto (20261219214809_shared_prices_qr_only.sql): nada, com ou sem chave, certa ou errada, com o mercado e o dia
   -- da leitura ou trocados na revisão.
   assert (select count(*) from public.shared_prices where item_key ~ 'ITEM DA NOTA (OK|STORE|HAND|NOSTORE|DAY|MIDNIGHT|BADKEY|BADOTHER|OTHER)$') = 0,
     'a photo read stays at home';
@@ -15506,7 +15506,7 @@ begin
   perform public.confirm_receipt(r, '[]');
   assert (select status from public.receipts where id = r) = 'confirmed', 'an odd size in the read never stops the confirmation';
 
-  -- A foto (a IA) põe "un" também no fardo, e desde 20261219210200_shared_prices_qr_only.sql a foto nem compartilha:
+  -- A foto (a IA) põe "un" também no fardo, e desde 20261219214809_shared_prices_qr_only.sql a foto nem compartilha:
   -- nem o preço nem o tamanho vão, mesmo que uma função de outra versão o mande.
   insert into public.receipts (store_id, purchased_at, source) values (s, yesterday, 'ai') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
