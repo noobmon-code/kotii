@@ -15,6 +15,7 @@ import { notify } from '@/ui/dialogs';
 import { NukeLive } from '@/ui/NukeLive';
 import { Button, Card, Loading, Screen, Segmented, Text, TextField } from '@/ui/primitives';
 import { space } from '@/ui/theme';
+import { INVITE_CODE_LENGTH } from '@/domain/onboarding';
 
 type Mode = 'criar' | 'entrar';
 
@@ -153,8 +154,8 @@ function ClassicWelcome({ pendingInvite }: { pendingInvite: string | null }) {
               onChangeText={(v) => setCode(v.toUpperCase())}
               autoCapitalize="characters"
               autoCorrect={false}
-              maxLength={6}
-              placeholder="ABC123"
+              maxLength={INVITE_CODE_LENGTH}
+              placeholder="ABCD2345"
               editable={!busy}
             />
           )}

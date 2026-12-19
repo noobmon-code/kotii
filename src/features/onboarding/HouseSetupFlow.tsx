@@ -218,7 +218,7 @@ export function HouseSetupFlow({
         }}
         autoCapitalize="characters"
         autoCorrect={false}
-        placeholder="ABC234"
+        placeholder="ABCD2345"
         editable={!busy}
         autoFocus={!pendingInvite}
         onSubmitEditing={() => void join()}

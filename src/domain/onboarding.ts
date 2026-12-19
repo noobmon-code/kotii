@@ -133,7 +133,7 @@ export const CHOICE_TITLE = 'Alguém da sua casa já usa o Kotii?';
 export const CHOICE_TEXT = 'Se já usa, é melhor entrar na mesma casa do que começar outra.';
 export const CHOICE_SAYS: NukeLine = { title: CHOICE_TITLE, text: CHOICE_TEXT, mood: 'think' };
 export const CHOICE_NEW = { title: 'Não, vou começar a casa', subtitle: 'Você cria a casa e depois chama quem mora com você.' } as const;
-export const CHOICE_INVITE = { title: 'Sim, tenho um convite', subtitle: 'Use o link ou o código de 6 letras que te mandaram.' } as const;
+export const CHOICE_INVITE = { title: 'Sim, tenho um convite', subtitle: 'Use o link ou o código de 8 letras e números que te mandaram.' } as const;
 
 /** O título do aviso de nome vazio (na voz do app); no topo do passo, quem pergunta é o Nuke. */
 export const HOUSE_TITLE = 'Dê um nome para a casa';
@@ -223,10 +223,11 @@ export function pendingInviteValid(savedAt: number, now: number): boolean {
 
 /** As letras do código de convite: sem 0/O e 1/I (generate_invite_code, no banco). */
 export const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-export const INVITE_CODE_LENGTH = 6;
+/** O tamanho do código (generate_invite_code: 8 desde 19/12/2026, eram 6). */
+export const INVITE_CODE_LENGTH = 8;
 const CODE = new RegExp(`^[${INVITE_ALPHABET}]{${INVITE_CODE_LENGTH}}$`);
 
-/** O código como a pessoa digitou: em maiúsculas, sem espaços nem traços, no máximo 6 letras. */
+/** O código como a pessoa digitou: em maiúsculas, sem espaços nem traços, no máximo INVITE_CODE_LENGTH letras. */
 export function typedInviteCode(text: string): string {
   return text
     .toUpperCase()
@@ -234,7 +235,7 @@ export function typedInviteCode(text: string): string {
     .slice(0, INVITE_CODE_LENGTH);
 }
 
-/** Um código com as 6 letras do convite. */
+/** Um código com as INVITE_CODE_LENGTH letras do convite. */
 export function isInviteCode(text: string): boolean {
   return CODE.test(text);
 }
@@ -244,9 +245,9 @@ export function isInviteCode(text: string): boolean {
  * ou só o código. null quando não há um código que sirva.
  */
 export function inviteCodeFrom(text: string): string | null {
-  const link = /\/convite\/([A-Za-z0-9]{6})(?![A-Za-z0-9])/.exec(text);
+  const link = new RegExp(`/convite/([A-Za-z0-9]{${INVITE_CODE_LENGTH}})(?![A-Za-z0-9])`).exec(text);
   if (link && isInviteCode(link[1].toUpperCase())) return link[1].toUpperCase();
-  const said = /c[oó]digo:?\s+([A-Za-z0-9]{6})(?![A-Za-z0-9])/i.exec(text);
+  const said = new RegExp(`c[oó]digo:?\\s+([A-Za-z0-9]{${INVITE_CODE_LENGTH}})(?![A-Za-z0-9])`, 'i').exec(text);
   if (said && isInviteCode(said[1].toUpperCase())) return said[1].toUpperCase();
   const alone = typedInviteCode(text.trim());
   return text.trim().length <= INVITE_CODE_LENGTH + 2 && isInviteCode(alone) ? alone : null;
@@ -280,10 +281,10 @@ export function readHouseName(text: string): Check<string> {
   return name ? { ok: true, value: name } : { ok: false, title: HOUSE_TITLE, message: 'Ex.: "Casa da Ana e do Beto".' };
 }
 
-/** O código digitado: as 6 letras do convite. */
+/** O código digitado: as INVITE_CODE_LENGTH letras do convite. */
 export function readInviteCode(text: string): Check<string> {
   const code = typedInviteCode(text);
-  if (code.length < INVITE_CODE_LENGTH) return { ok: false, title: 'Código incompleto', message: 'O código de convite tem 6 letras e números.' };
+  if (code.length < INVITE_CODE_LENGTH) return { ok: false, title: 'Código incompleto', message: `O código de convite tem ${INVITE_CODE_LENGTH} letras e números.` };
   if (!isInviteCode(code)) {
     return { ok: false, title: 'Confira o código', message: 'O código não usa 0, O, 1 nem I. Confira com quem te convidou.' };
   }

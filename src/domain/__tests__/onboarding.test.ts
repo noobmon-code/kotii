@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 
 import * as onboarding from '../onboarding';
 import {
+  CHOICE_INVITE,
   CHOICE_SAYS,
   CODE_HINT,
   codeSays,
@@ -9,6 +10,7 @@ import {
   FIRST_LIST_SAYS,
   HOUSE_SAYS,
   INSTALL_IOS_WHY,
+  INVITE_CODE_LENGTH,
   installSays,
   INVITE_COPY_FAILED,
   INVITE_SAYS,
@@ -69,37 +71,46 @@ describe('onde as coisas ficam', () => {
 });
 
 describe('o código do convite', () => {
-  it('digitado: maiúsculas, sem espaço nem traço, até 6', () => {
-    expect(typedInviteCode('abc 234')).toBe('ABC234');
-    expect(typedInviteCode('abc-234-xyz')).toBe('ABC234');
+  it('8 letras e números desde 19/12/2026 (eram 6: o chute ficou mil vezes mais difícil)', () => {
+    expect(INVITE_CODE_LENGTH).toBe(8);
+    expect(CHOICE_INVITE.subtitle).toContain(`${INVITE_CODE_LENGTH} letras`);
   });
 
-  it('só as letras do banco (sem 0, O, 1, I)', () => {
-    expect(isInviteCode('ABC234')).toBe(true);
-    expect(isInviteCode('ABC204')).toBe(false);
-    expect(isInviteCode('ABCI34')).toBe(false);
-    expect(isInviteCode('ABC23')).toBe(false);
+  it('digitado: maiúsculas, sem espaço nem traço, até 8', () => {
+    expect(typedInviteCode('abcd 2345')).toBe('ABCD2345');
+    expect(typedInviteCode('abcd-2345-xyz')).toBe('ABCD2345');
+  });
+
+  it('só as letras do banco (sem 0, O, 1, I), e as 8', () => {
+    expect(isInviteCode('ABCD2345')).toBe(true);
+    expect(isInviteCode('ABCD2045')).toBe(false);
+    expect(isInviteCode('ABCI2345')).toBe(false);
+    expect(isInviteCode('ABCD234')).toBe(false);
+    // O código de 6 de antes não vale mais (o banco trocou todos).
+    expect(isInviteCode('ABC234')).toBe(false);
   });
 
   it('readInviteCode diz o que falta ou o que está errado', () => {
-    expect(readInviteCode('abc234')).toEqual({ ok: true, value: 'ABC234' });
-    expect(readInviteCode('abc')).toMatchObject({ ok: false, title: 'Código incompleto' });
-    expect(readInviteCode('ab0234')).toMatchObject({ ok: false, title: 'Confira o código' });
+    expect(readInviteCode('abcd2345')).toEqual({ ok: true, value: 'ABCD2345' });
+    expect(readInviteCode('abc234')).toMatchObject({ ok: false, title: 'Código incompleto', message: 'O código de convite tem 8 letras e números.' });
+    expect(readInviteCode('abcd0234')).toMatchObject({ ok: false, title: 'Confira o código' });
   });
 
   it('acha o código no link, na mensagem ou sozinho', () => {
-    expect(inviteCodeFrom('Entre na nossa casa: https://kotii.app/convite/abc234 (ou use o código ABC234).')).toBe('ABC234');
-    expect(inviteCodeFrom('Entre na nossa casa "Casa" no Kotii com o código XYZ789.')).toBe('XYZ789');
-    expect(inviteCodeFrom('  xyz 789 ')).toBe('XYZ789');
-    expect(inviteCodeFrom('Código: KM2P9Q')).toBe('KM2P9Q');
+    expect(inviteCodeFrom('Entre na nossa casa: https://kotii.app/convite/abcd2345 (ou use o código ABCD2345).')).toBe('ABCD2345');
+    expect(inviteCodeFrom('Entre na nossa casa "Casa" no Kotii com o código XYZW7892.')).toBe('XYZW7892');
+    expect(inviteCodeFrom('  xyzw 7892 ')).toBe('XYZW7892');
+    expect(inviteCodeFrom('Código: KM2P9QRS')).toBe('KM2P9QRS');
   });
 
   it('não inventa código de um texto qualquer', () => {
     expect(inviteCodeFrom('Compra pão e leite, por favor')).toBeNull();
     expect(inviteCodeFrom('')).toBeNull();
-    // Seis letras que o banco nunca gera.
-    expect(inviteCodeFrom('código OI0101')).toBeNull();
-    expect(inviteCodeFrom('https://kotii.app/convite/ABC2345')).toBeNull();
+    // Oito letras que o banco nunca gera.
+    expect(inviteCodeFrom('código OI0101OI')).toBeNull();
+    expect(inviteCodeFrom('https://kotii.app/convite/ABCD23456')).toBeNull();
+    // O link de um convite de antes (6 letras) não tem código que sirva.
+    expect(inviteCodeFrom('https://kotii.app/convite/ABC234')).toBeNull();
   });
 });
 
@@ -119,8 +130,8 @@ describe('a mensagem do convite', () => {
   });
 
   it('o código da mensagem é o que inviteCodeFrom acha nela', () => {
-    expect(inviteCodeFrom(inviteMessage('Casa', 'KM2P9Q', 'https://kotii.app'))).toBe('KM2P9Q');
-    expect(inviteCodeFrom(inviteMessage('Casa', 'KM2P9Q', null))).toBe('KM2P9Q');
+    expect(inviteCodeFrom(inviteMessage('Casa', 'KM2P9QRS', 'https://kotii.app'))).toBe('KM2P9QRS');
+    expect(inviteCodeFrom(inviteMessage('Casa', 'KM2P9QRS', null))).toBe('KM2P9QRS');
   });
 });
 

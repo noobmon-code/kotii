@@ -144,7 +144,7 @@ jest.mock('@/lib/reminders', () => ({ disableHouseholdReminders: jest.fn() }));
 const mockAccount = {
   session: { user: { id: 'ana' } } as { user: { id: string } } | null,
   household: {
-    household: { id: 'h1', name: 'Casa da Ana', invite_code: 'KM2P9Q', created_by: 'ana' },
+    household: { id: 'h1', name: 'Casa da Ana', invite_code: 'KM2P9QRS', created_by: 'ana' },
   } as { household: { id: string; name: string; invite_code: string; created_by: string } } | null,
   pending: false,
 };
@@ -255,7 +255,7 @@ beforeEach(() => {
   mockRedirect.href = null;
   mockFocus.focused = true;
   mockAccount.session = { user: { id: 'ana' } };
-  mockAccount.household = { household: { id: 'h1', name: 'Casa da Ana', invite_code: 'KM2P9Q', created_by: 'ana' } };
+  mockAccount.household = { household: { id: 'h1', name: 'Casa da Ana', invite_code: 'KM2P9QRS', created_by: 'ana' } };
   mockAccount.pending = false;
   mockAdmin.data = true;
   mockAdmin.isPending = false;
@@ -315,9 +315,9 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
     await choose(CHOICE_INVITE);
     expect(page()).toContain(CODE_TITLE);
     expect(headers()).toContain(CODE_TITLE);
-    await type('Código de convite', 'km2-p9q');
+    await type('Código de convite', 'km2p-9qrs');
     await press('Entrar na casa');
-    expect(calls('join_household')).toEqual([['join_household', { p_invite_code: 'KM2P9Q', p_display_name: 'Bia' }]]);
+    expect(calls('join_household')).toEqual([['join_household', { p_invite_code: 'KM2P9QRS', p_display_name: 'Bia' }]]);
     expect(await AsyncStorage.getItem('kotii:onboarding-next:dela')).toBe('entrou');
   });
 
@@ -337,7 +337,7 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
       expect(await AsyncStorage.getItem('kotii:onboarding-next:nova')).toBeNull();
       await press('Voltar');
       await choose(CHOICE_INVITE);
-      await type('Código de convite', 'KM2P9Q');
+      await type('Código de convite', 'KM2P9QRS');
       await press('Entrar na casa');
       expect(calls('join_household')).toHaveLength(0);
       expect(notify).toHaveBeenLastCalledWith('Não deu para entrar na casa', OFFLINE_TRY_AGAIN);
@@ -351,27 +351,27 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
     await type('Seu nome', 'Bia');
     await press('Continuar');
     await choose(CHOICE_INVITE);
-    await type('Código de convite', 'OI0123');
+    await type('Código de convite', 'OI0123OI');
     await press('Entrar na casa');
     expect(calls('join_household')).toHaveLength(0);
     expect(notify).toHaveBeenCalledWith('Confira o código', expect.any(String));
   });
 
   it('quem veio pelo link do convite pula a pergunta: o código já vem preenchido, e sai do aparelho depois de entrar', async () => {
-    savePendingInvite('KM2P9Q');
+    savePendingInvite('KM2P9QRS');
     await mount(<WelcomeScreen />);
     await type('Seu nome', 'Bia');
     await press('Continuar');
     expect(page()).toContain(CODE_TITLE);
     expect(page()).not.toContain(CHOICE_TITLE);
-    expect(field('Código de convite').props.value).toBe('KM2P9Q');
+    expect(field('Código de convite').props.value).toBe('KM2P9QRS');
     await press('Entrar na casa');
-    expect(calls('join_household')[0][1]).toEqual({ p_invite_code: 'KM2P9Q', p_display_name: 'Bia' });
+    expect(calls('join_household')[0][1]).toEqual({ p_invite_code: 'KM2P9QRS', p_display_name: 'Bia' });
     expect(await AsyncStorage.getItem('kotii:pending-invite')).toBeNull();
   });
 
   it('quem veio pelo link do convite e escolheu começar a própria casa: o código sai do aparelho', async () => {
-    savePendingInvite('KM2P9Q');
+    savePendingInvite('KM2P9QRS');
     await mount(<WelcomeScreen />);
     await type('Seu nome', 'Ana');
     await press('Continuar');
@@ -389,7 +389,7 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
 
   it('com a chave desligada, criar a casa em vez de entrar com o código do link também tira o código do aparelho', async () => {
     jest.replaceProperty(FEATURES, 'onboarding', false);
-    savePendingInvite('KM2P9Q');
+    savePendingInvite('KM2P9QRS');
     await mount(<WelcomeScreen />);
     const segmented = renderer!.root.findAll((node) => Array.isArray(node.props.options) && typeof node.props.onChange === 'function')[0];
     await act(async () => segmented.props.onChange('criar'));
@@ -402,12 +402,12 @@ describe('o começo depois da conta (bem-vindo, com a chave ligada)', () => {
 
   it('com a chave desligada, a tela de antes, já em "Tenho um código" quando há um link de convite', async () => {
     jest.replaceProperty(FEATURES, 'onboarding', false);
-    savePendingInvite('KM2P9Q');
+    savePendingInvite('KM2P9QRS');
     await mount(<WelcomeScreen />);
     expect(page()).not.toContain(NAME_TITLE);
     const segmented = renderer!.root.findAll((node) => Array.isArray(node.props.options) && typeof node.props.onChange === 'function')[0];
     expect(segmented.props.value).toBe('entrar');
-    expect(field('Código de convite').props.value).toBe('KM2P9Q');
+    expect(field('Código de convite').props.value).toBe('KM2P9QRS');
   });
 });
 
@@ -517,7 +517,7 @@ describe('a faixa da primeira lista', () => {
     // O Nuke pergunta, no balão do menu.
     expect(page()).toContain(INVITE_TITLE);
     expect(headers()).toContain(INVITE_TITLE);
-    expect(page()).toContain('KM2P9Q');
+    expect(page()).toContain('KM2P9QRS');
     expect(page()).toContain(INVITE_WHATSAPP);
     await pressInSheet(INVITE_SKIP);
     // A faixa sai já; o fim espera o menu descer (no iOS).
@@ -544,10 +544,10 @@ describe('a faixa da primeira lista', () => {
     await dismissed();
     expect(sent()).toEqual(expected);
     expect(onFinish).toHaveBeenCalledTimes(1);
-    if (label === INVITE_WHATSAPP) expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('KM2P9Q'));
-    if (label === INVITE_OTHER) expect(share).toHaveBeenCalledWith({ message: expect.stringContaining('KM2P9Q') });
+    if (label === INVITE_WHATSAPP) expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('KM2P9QRS'));
+    if (label === INVITE_OTHER) expect(share).toHaveBeenCalledWith({ message: expect.stringContaining('KM2P9QRS') });
     if (label === INVITE_COPY) {
-      expect(Clipboard.setStringAsync).toHaveBeenCalledWith(expect.stringContaining('KM2P9Q'));
+      expect(Clipboard.setStringAsync).toHaveBeenCalledWith(expect.stringContaining('KM2P9QRS'));
       expect(notify).toHaveBeenCalledWith(INVITE_COPIED_TITLE, INVITE_COPIED);
     }
     expect(renderer!.root.findAllByType(Modal)).toHaveLength(0);
@@ -592,29 +592,29 @@ describe('a faixa da primeira lista', () => {
 describe('o link do convite', () => {
   it('sem conta: guarda o código e vai para entrar', async () => {
     mockAccount.session = null;
-    mockParams.codigo = 'km2p9q';
+    mockParams.codigo = 'km2p9qrs';
     await mount(<InviteLinkScreen />);
     expect(mockRedirect.href).toBe('/entrar');
-    expect(JSON.parse((await AsyncStorage.getItem('kotii:pending-invite'))!)).toMatchObject({ code: 'KM2P9Q' });
+    expect(JSON.parse((await AsyncStorage.getItem('kotii:pending-invite'))!)).toMatchObject({ code: 'KM2P9QRS' });
   });
 
   it('com conta e sem casa, para as boas-vindas; já numa casa, para "Suas casas" com o código', async () => {
-    mockParams.codigo = 'KM2P9Q';
+    mockParams.codigo = 'KM2P9QRS';
     mockAccount.household = null;
     await mount(<InviteLinkScreen />);
     expect(mockRedirect.href).toBe('/bem-vindo');
-    expect(JSON.parse((await AsyncStorage.getItem('kotii:pending-invite'))!)).toMatchObject({ code: 'KM2P9Q' });
+    expect(JSON.parse((await AsyncStorage.getItem('kotii:pending-invite'))!)).toMatchObject({ code: 'KM2P9QRS' });
     await act(async () => renderer?.unmount());
-    mockAccount.household = { household: { id: 'h1', name: 'Casa da Ana', invite_code: 'ABC234', created_by: 'ana' } };
+    mockAccount.household = { household: { id: 'h1', name: 'Casa da Ana', invite_code: 'ABCD2345', created_by: 'ana' } };
     await mount(<InviteLinkScreen />);
-    expect(mockRedirect.href).toEqual({ pathname: '/casas', params: { codigo: 'KM2P9Q' } });
+    expect(mockRedirect.href).toEqual({ pathname: '/casas', params: { codigo: 'KM2P9QRS' } });
     // O código vai no endereço, e não fica guardado (nem o de antes): guardado, a Hoje levaria para lá de novo.
     expect(await AsyncStorage.getItem('kotii:pending-invite')).toBeNull();
   });
 
   it('sem conta, por quem já tem casa: depois de entrar, a Hoje leva o código para "Suas casas", uma vez', async () => {
     mockAccount.session = null;
-    mockParams.codigo = 'TR7K2M';
+    mockParams.codigo = 'TR7K2MXY';
     await mount(<InviteLinkScreen />);
     expect(mockRedirect.href).toBe('/entrar');
     await act(async () => renderer?.unmount());
@@ -622,7 +622,7 @@ describe('o link do convite', () => {
     mockAccount.session = { user: { id: 'ana' } };
     await mount(<OnboardingContinuation />);
     expect(router.push).toHaveBeenCalledTimes(1);
-    expect(router.push).toHaveBeenCalledWith({ pathname: '/casas', params: { codigo: 'TR7K2M' } });
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/casas', params: { codigo: 'TR7K2MXY' } });
     expect(await AsyncStorage.getItem('kotii:pending-invite')).toBeNull();
     expect(page()).toBe('');
     // Voltar de "Suas casas" sem entrar não leva de novo.
@@ -633,20 +633,20 @@ describe('o link do convite', () => {
 
   it('com a Hoje fora de vista, o código espera; o convite da própria casa aberta só sai do aparelho', async () => {
     mockFocus.focused = false;
-    savePendingInvite('TR7K2M');
+    savePendingInvite('TR7K2MXY');
     await mount(<OnboardingContinuation />);
     expect(router.push).not.toHaveBeenCalled();
-    expect(JSON.parse((await AsyncStorage.getItem('kotii:pending-invite'))!)).toMatchObject({ code: 'TR7K2M' });
+    expect(JSON.parse((await AsyncStorage.getItem('kotii:pending-invite'))!)).toMatchObject({ code: 'TR7K2MXY' });
     await act(async () => renderer?.unmount());
     mockFocus.focused = true;
-    savePendingInvite('KM2P9Q');
+    savePendingInvite('KM2P9QRS');
     await mount(<OnboardingContinuation />);
     expect(router.push).not.toHaveBeenCalled();
     expect(await AsyncStorage.getItem('kotii:pending-invite')).toBeNull();
   });
 
   it('o passo da casa que acabou de nascer vem antes do código guardado', async () => {
-    savePendingInvite('TR7K2M');
+    savePendingInvite('TR7K2MXY');
     setOnboardingNext('h1', 'entrou');
     await mount(<OnboardingContinuation />);
     expect(page()).toContain(JOINED_TITLE);
@@ -717,7 +717,7 @@ describe('a prévia do começo (para quem mantém o app)', () => {
     await press(SIGN_IN_TITLE);
     await type('Seu nome', 'Bia');
     await press('Continuar');
-    expect(field('Código de convite').props.value).toBe('KM2P9Q');
+    expect(field('Código de convite').props.value).toBe('KM2P9QRS');
   });
 });
 
@@ -785,7 +785,7 @@ describe('as boas-vindas e a conta (entrar, com a chave ligada)', () => {
   });
 
   it('quem chegou pelo link do convite vê o convite nas boas-vindas', async () => {
-    savePendingInvite('KM2P9Q');
+    savePendingInvite('KM2P9QRS');
     await mount(<SignInScreen />);
     expect(page()).toContain(INVITED_TITLE);
   });
