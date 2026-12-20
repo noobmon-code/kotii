@@ -24,6 +24,12 @@ describe('link de recuperação lido antes do router', () => {
     expect(replace).toHaveBeenCalledWith({ id: 'entrada' }, '', '/');
   });
 
+  it('confirmação do cadastro: a sessão sai do endereço, sem aviso, e fica só o token a encerrar', () => {
+    const { win, replace } = fakeWindow(href.replace('type=recovery', 'type=signup'));
+    expect(captureRecoveryLink(win)).toEqual({ discard: 'access' });
+    expect(replace).toHaveBeenCalledWith({ id: 'entrada' }, '', '/entrar?keep=yes');
+  });
+
   it('endereço comum: não mexe em nada', () => {
     const { win, replace } = fakeWindow('https://kotii.example/lista/1?error=sem-estoque');
     expect(captureRecoveryLink(win)).toBeNull();

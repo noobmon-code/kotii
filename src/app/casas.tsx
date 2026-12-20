@@ -12,6 +12,7 @@ import { errorMessage } from '@/lib/supabase';
 import { notify } from '@/ui/dialogs';
 import { Badge, Button, Card, IconBadge, ListCard, ListRow, Loading, Screen, Section, Segmented, Text, TextField } from '@/ui/primitives';
 import { space } from '@/ui/theme';
+import { INVITE_CODE_LENGTH } from '@/domain/onboarding';
 
 /** Até quantas casas uma conta participa (o banco confere: max_households_per_user). */
 const MAX_HOUSEHOLDS = 5;
@@ -139,8 +140,8 @@ export default function HouseholdsScreen() {
                   value={code}
                   onChangeText={(t) => setCode(t.toUpperCase())}
                   autoCapitalize="characters"
-                  maxLength={6}
-                  placeholder="ABC234"
+                  maxLength={INVITE_CODE_LENGTH}
+                  placeholder="ABCD2345"
                   editable={!submitting}
                 />
               )}

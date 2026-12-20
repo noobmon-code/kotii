@@ -80,7 +80,7 @@ jest.mock('@/lib/queryClient', () => ({ saveNow: jest.fn() }));
 jest.mock('@/lib/reminders', () => ({ disableHouseholdReminders: jest.fn() }));
 jest.mock('@/lib/auth', () => {
   const me = { household_id: 'h1', user_id: 'ana', display_name: 'Ana', role: 'owner' };
-  const household = { id: 'h1', name: 'Casa da Ana', invite_code: 'ABC234', created_by: 'ana' };
+  const household = { id: 'h1', name: 'Casa da Ana', invite_code: 'ABCD2345', created_by: 'ana' };
   return {
     signOut: jest.fn(),
     useAuth: () => ({ session: { user: { id: 'ana' } } }),
@@ -301,9 +301,9 @@ describe('bem-vindo (o começo novo): criar a casa com o lugar', () => {
     await act(async () => card.props.onPress());
     await settle();
     expect(page()).not.toContain('Onde fica a casa');
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar na casa');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     expect(creates()).toHaveLength(0);
     expect(mockWeather.saveHouseholdLocationFor).not.toHaveBeenCalled();
     expect(mockOpened).toEqual(['dela']);
@@ -360,9 +360,9 @@ describe('bem-vindo (o começo novo): criar a casa com o lugar', () => {
     // Só o envio trava o passo: a busca não segura o "Voltar".
     expect(button('Voltar').props.disabled).toBe(false);
     await toCode();
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar na casa');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     await act(async () => answer(PERTO));
     await settle();
     expect(creates()).toHaveLength(0);
@@ -379,9 +379,9 @@ describe('bem-vindo (o começo novo): criar a casa com o lugar', () => {
       button('Usar a localização do celular').props.onPress();
     });
     await toCode();
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar na casa');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     await act(async () => fail(new Error('Não deu para usar a localização.')));
     await settle();
     expect(notify).not.toHaveBeenCalled();
@@ -651,10 +651,10 @@ describe('bem-vindo (o de antes, com a chave do começo desligada): criar a casa
       button('Usar a localização do celular').props.onPress();
     });
     await act(async () => segmented().props.onChange('entrar'));
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     expect(button('Entrar na casa').props.disabled).toBe(false);
     await press('Entrar na casa');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     await act(async () => answer(PERTO));
     await settle();
     expect(creates()).toHaveLength(0);
@@ -670,9 +670,9 @@ describe('bem-vindo (o de antes, com a chave do começo desligada): criar a casa
       button('Usar a localização do celular').props.onPress();
     });
     await act(async () => segmented().props.onChange('entrar'));
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar na casa');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     await act(async () => fail(new Error('Não deu para usar a localização.')));
     await settle();
     expect(notify).not.toHaveBeenCalled();
@@ -697,9 +697,9 @@ describe('bem-vindo (o de antes, com a chave do começo desligada): criar a casa
     await act(async () => renderer!.root.findAll((node) => node.props.value === 'criar' && typeof node.props.onChange === 'function')[0].props.onChange('entrar'));
     expect(page()).not.toContain('Onde fica a casa');
     await type('Seu nome', 'Ana');
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar na casa');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     expect(mockWeather.saveHouseholdLocationFor).not.toHaveBeenCalled();
   });
 
@@ -708,9 +708,9 @@ describe('bem-vindo (o de antes, com a chave do começo desligada): criar a casa
     await press('Usar a localização do celular');
     await type('Mudar pelo CEP', '05422030');
     await act(async () => segmented().props.onChange('entrar'));
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar na casa');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     expect(creates()).toHaveLength(0);
     expect(mockWeather.findPlaceByCep).not.toHaveBeenCalled();
     expect(mockWeather.saveHouseholdLocationFor).not.toHaveBeenCalled();
@@ -834,10 +834,10 @@ describe('Suas casas: criar outra casa', () => {
     });
     expect(button('Criar e abrir').props.disabled).toBe(true);
     await act(async () => segmented().props.onChange('entrar'));
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     expect(button('Entrar e abrir').props.disabled).toBe(false);
     await press('Entrar e abrir');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     expect(mockOpened).toEqual(['dela']);
     await act(async () => answer(PERTO));
     await settle();
@@ -853,7 +853,7 @@ describe('Suas casas: criar outra casa', () => {
       button('Usar a localização do celular').props.onPress();
     });
     await act(async () => segmented().props.onChange('entrar'));
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar e abrir');
     expect(mockOpened).toEqual(['dela']);
     await act(async () => fail(new Error('Não deu para usar a localização.')));
@@ -882,7 +882,7 @@ describe('Suas casas: criar outra casa', () => {
       expect(creates()).toHaveLength(0);
       expect(notify).toHaveBeenLastCalledWith('Não foi possível continuar', SWITCH_OFFLINE);
       await act(async () => segmented().props.onChange('entrar'));
-      await type('Código de convite', 'abc234');
+      await type('Código de convite', 'abcd2345');
       await press('Entrar e abrir');
       expect(mockRpc).not.toHaveBeenCalledWith('join_household', expect.anything());
       expect(notify).toHaveBeenLastCalledWith('Não foi possível continuar', SWITCH_OFFLINE);
@@ -903,9 +903,9 @@ describe('Suas casas: criar outra casa', () => {
     await press('Usar a localização do celular');
     await type('Mudar pelo CEP', '05422030');
     await act(async () => segmented().props.onChange('entrar'));
-    await type('Código de convite', 'abc234');
+    await type('Código de convite', 'abcd2345');
     await press('Entrar e abrir');
-    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABC234', p_display_name: 'Ana' });
+    expect(mockRpc).toHaveBeenCalledWith('join_household', { p_invite_code: 'ABCD2345', p_display_name: 'Ana' });
     expect(creates()).toHaveLength(0);
     expect(mockWeather.findPlaceByCep).not.toHaveBeenCalled();
     expect(mockWeather.saveHouseholdLocationFor).not.toHaveBeenCalled();

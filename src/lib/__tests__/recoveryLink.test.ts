@@ -6,6 +6,7 @@ import {
   LINK_OFFLINE,
   LINK_REJECTED,
   linkOwnerLookup,
+  linkSessionRevoke,
   parseRecoveryLink,
   type CapturedLink,
   type LinkAccount,
@@ -25,9 +26,20 @@ describe('link padrão de recuperação: leitura do endereço', () => {
   });
 
   it('não transforma links de cadastro ou links comuns em recuperação', () => {
-    expect(parseRecoveryLink(href.replace('type=recovery', 'type=signup'))).toBeNull();
+    expect(parseRecoveryLink(href.replace('type=recovery', 'type=signup'))?.tokens).toBeUndefined();
     expect(parseRecoveryLink('https://kotii.example/')).toBeNull();
     expect(parseRecoveryLink('https://kotii.example/#sb=')).toBeNull();
+  });
+
+  it('a sessão de outro link de e-mail (cadastro, link mágico, troca de e-mail) sai do endereço e é descartada', () => {
+    // Auditoria de segurança, achado 3: o token da confirmação do cadastro ficava no endereço e no histórico, e quem o
+    // lesse depois entrava na conta sem a senha.
+    for (const type of ['signup', 'magiclink', 'invite', 'email_change', 'email']) {
+      expect(parseRecoveryLink(href.replace('type=recovery', `type=${type}`))).toEqual({ discard: 'access', cleanUrl: '/entrar?keep=yes' });
+    }
+    // Sem tipo, e só com um dos tokens: sai do endereço do mesmo jeito.
+    expect(parseRecoveryLink('https://kotii.example/#access_token=a&foo=bar')).toEqual({ discard: 'a', cleanUrl: '/#foo=bar' });
+    expect(parseRecoveryLink('https://kotii.example/#refresh_token=r')).toEqual({ cleanUrl: '/' });
   });
 
   it('faltando um dos dois tokens, não há tokens: só a orientação para pedir outro e-mail', () => {
@@ -131,6 +143,22 @@ describe('link padrão de recuperação: de quem é o token', () => {
   });
 });
 
+describe('encerrar a sessão de um link que não é o de recuperação', () => {
+  it('pede ao Supabase que encerre só aquela sessão, com o token dela', async () => {
+    const fetchFn = jest.fn(async () => ({ ok: true }));
+    await linkSessionRevoke(fetchFn, 'https://p.supabase.co/', 'anon')('signup-access');
+    expect(fetchFn).toHaveBeenCalledWith('https://p.supabase.co/auth/v1/logout?scope=local', {
+      method: 'POST',
+      headers: { apikey: 'anon', Authorization: 'Bearer signup-access' },
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('sem conexão, não lança', async () => {
+    await expect(linkSessionRevoke(async () => { throw new Error('offline'); }, 'https://p', 'anon')('x')).resolves.toBeUndefined();
+  });
+});
+
 const tokens = { access_token: 'access-secret', refresh_token: 'refresh-secret' };
 const ana: LinkAccount = { id: 'ana', email: 'ana@x' };
 const beto: LinkAccount = { id: 'beto', email: 'beto@y' };
@@ -154,6 +182,7 @@ function setup(over: Partial<RecoveryLinkDeps> = {}, link: CapturedLink | null =
     isConnectionError: (error: unknown) => error === OFFLINE,
     wait: jest.fn<RecoveryLinkDeps['wait']>(async () => undefined),
     notice: jest.fn<RecoveryLinkDeps['notice']>(),
+    revoke: jest.fn<RecoveryLinkDeps['revoke']>(async () => { calls.push('revoke'); }),
     ...over,
   };
   return { handler: createRecoveryLinkHandler(link, deps), deps, calls, undo };
@@ -166,6 +195,22 @@ describe('link padrão de recuperação: até a sessão', () => {
     await handler.run();
     expect(calls).toEqual([]);
     expect(deps.currentAccount).not.toHaveBeenCalled();
+    expect(deps.notice).not.toHaveBeenCalled();
+  });
+
+  it('sessão de outro link de e-mail: só a encerra, uma vez, sem aviso nem sessão no app', async () => {
+    const { handler, deps, calls } = setup({}, { discard: 'signup-access' });
+    expect(handler.pending).toBe(false);
+    await Promise.all([handler.run(), handler.run()]);
+    expect(deps.revoke).toHaveBeenCalledTimes(1);
+    expect(deps.revoke).toHaveBeenCalledWith('signup-access');
+    expect(calls).toEqual(['revoke']);
+    expect(deps.notice).not.toHaveBeenCalled();
+  });
+
+  it('encerrar a sessão que não respondeu não derruba nada', async () => {
+    const { handler, deps } = setup({ revoke: async () => { throw new Error('Failed to fetch'); } }, { discard: 'x' });
+    await expect(handler.run()).resolves.toBeUndefined();
     expect(deps.notice).not.toHaveBeenCalled();
   });
 

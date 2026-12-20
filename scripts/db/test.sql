@@ -2945,7 +2945,7 @@ begin
   exception when insufficient_privilege then null;
   end;
   new_code := public.regenerate_invite_code(hk);
-  assert new_code <> old_code and new_code ~ '^[A-Z2-9]{6}$', 'a new code in the same format';
+  assert new_code <> old_code and new_code ~ '^[ABCDEFGHJKLMNPQRSTUVWXYZ2-9]{8}$', 'a new code in the same format (8 symbols, without 0/O, 1/I)';
   assert (select invite_code from public.households where id = hk) = new_code, 'the household has the new code';
   perform set_config('test.invite_k_old', old_code, false);
   perform set_config('test.invite_k_new', new_code, false);
@@ -2962,6 +2962,11 @@ begin
   end;
   perform public.remove_member(hk, '00000000-0000-0000-0000-000000000015');
   assert (select count(*) from public.household_members where household_id = hk) = 1, 'the member is out';
+  -- Quem saiu conhecia o código: ele muda na mesma hora (auditoria de segurança, achado 2).
+  assert (select invite_code from public.households where id = hk) <> new_code, 'removing a member rotates the invite code';
+  assert (select invite_code from public.households where id = hk) ~ '^[ABCDEFGHJKLMNPQRSTUVWXYZ2-9]{8}$', 'still a valid code';
+  perform set_config('test.invite_k_removed', new_code, false);
+  perform set_config('test.invite_k_new', (select invite_code from public.households where id = hk), false);
   assert (select member_user_id from public.people where household_id = hk and name = 'Lia') is null,
     'the person record stays as a dependent';
 end $$;
@@ -2997,7 +3002,9 @@ begin
   insert into public.push_schedule (id, subscription_id, title, repeat, hour, minute)
     values (gen_random_uuid(), current_setting('test.sub_l')::uuid, 'Aviso sem casa', 'daily', 8, 0);
   -- Código antigo: não acha a casa (a versão final de join_household devolve nulo e conta a tentativa).
-  assert (public.join_household(current_setting('test.invite_k_old'), 'Lia')).id is null, 'the old invite code no longer works';
+  assert public.join_household(current_setting('test.invite_k_old'), 'Lia') is null, 'the old invite code no longer works';
+  assert public.join_household(current_setting('test.invite_k_removed'), 'Lia') is null,
+    'the code the removed member knew no longer works';
   -- (Se o código antigo tivesse entrado, este falharia com "already a member".)
   perform public.join_household(current_setting('test.invite_k_new'), 'Lia');
   assert (select member_user_id from public.people where household_id = hk and name = 'Lia') = auth.uid(),
@@ -3147,12 +3154,15 @@ begin
   -- O remédio foi entregue; a conta falhou por um instante (serviço de push fora).
   perform public.finish_pushes(array['00000000-0000-0000-0000-0000000000a1']::uuid[], array['00000000-0000-0000-0000-0000000000a2']::uuid[], '2026-10-01 11:00:30+00');
   assert (select next_at from public.push_schedule where id = '00000000-0000-0000-0000-0000000000a1') = '2026-10-02 11:00+00', 'delivered daily moves to tomorrow';
-  select array_agg(title) into sent from public.take_due_pushes('2026-10-01 11:01+00');
+  -- A falha espera um minuto (sai do começo da fila) e conta a tentativa.
+  assert (select attempts from public.push_schedule where id = '00000000-0000-0000-0000-0000000000a2') = 1, 'the failure counts an attempt';
+  assert not exists (select 1 from public.take_due_pushes('2026-10-01 11:01+00')), 'the failed one waits a minute';
+  select array_agg(title) into sent from public.take_due_pushes('2026-10-01 11:02+00');
   assert sent = array['Conta vence hoje'], 'the failed one goes again';
   -- A função caiu no meio do envio: a reserva vence em 5 minutos.
-  assert not exists (select 1 from public.take_due_pushes('2026-10-01 11:03+00')), 'still reserved';
-  assert (select endpoint from public.take_due_pushes('2026-10-01 11:07+00')) = 'https://fcm.googleapis.com/fcm/send/i1', 'after 5 minutes it goes again, to the browser address';
-  perform public.finish_pushes(array['00000000-0000-0000-0000-0000000000a2']::uuid[], '{}', '2026-10-01 11:07:10+00');
+  assert not exists (select 1 from public.take_due_pushes('2026-10-01 11:04+00')), 'still reserved';
+  assert (select endpoint from public.take_due_pushes('2026-10-01 11:08+00')) = 'https://fcm.googleapis.com/fcm/send/i1', 'after 5 minutes it goes again, to the browser address';
+  perform public.finish_pushes(array['00000000-0000-0000-0000-0000000000a2']::uuid[], '{}', '2026-10-01 11:08:10+00');
   assert not exists (select 1 from public.push_schedule where id = '00000000-0000-0000-0000-0000000000a2'), 'delivered one-off leaves the schedule';
 end $$;
 reset role;
@@ -5679,6 +5689,12 @@ begin
   returning id into v_id;
   update public.receipts set read_id = v_id where id = p_receipt;
 end $$;
+-- A leitura da nota passa a ser de foto (como servidor): para a nota que diz QR e aponta para uma foto.
+create function pg_temp.read_by_photo(p_receipt uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update public.receipt_reads set source = 'ai' where id = (select read_id from public.receipts where id = p_receipt);
+end $$;
 -- A confirmação continua sendo de quem chama (sem security definer).
 create function pg_temp.confirm_as_read(p_receipt uuid, p_items jsonb) returns void
 language plpgsql as $$
@@ -5793,13 +5809,30 @@ begin
   ));
   perform set_config('test.sp_receipt_qr', r::text, false);
 
-  -- Nota lida pela foto, à 00:30 do dia seguinte, sem chave de acesso (e por isso sem estado).
+  -- Nota do QR code à 00:30 do dia seguinte, sem chave de acesso (e por isso sem estado).
   insert into public.receipts (store_id, purchased_at, source)
-    values (s_ata, (d + 1 + time '00:30') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s_ata, (d + 1 + time '00:30') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'LEITE ITALAC 1L', 'laticinios', 'un', 4.59, 4.59);
   perform pg_temp.confirm_as_read(r, '[]');
   perform set_config('test.sp_receipt_photo', r::text, false);
+
+  -- Lida pela foto (20261219214809_shared_prices_qr_only.sql): o que a IA lê numa foto ninguém de fora confere,
+  -- e uma foto montada punha preço falso na base aberta. Nada, mesmo com a leitura do servidor igual à nota.
+  insert into public.receipts (store_id, purchased_at, access_key, source)
+    values (s_ata, (d + time '09:00') at time zone 'America/Sao_Paulo', '352610' || ata || repeat('0', 23) || '5', 'ai') returning id into r;
+  insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
+    values (r, 'FOTO NAO SAI 1KG', 'graos', 'un', 6.90, 6.90);
+  perform pg_temp.confirm_as_read(r, '[]');
+  -- Nem uma nota marcada como QR que aponta para uma leitura de foto (a coluna source da nota é do cliente).
+  insert into public.receipts (store_id, purchased_at, source)
+    values (s_ata, (d + time '09:30') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
+  insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
+    values (r, 'FOTO COMO QR 1KG', 'graos', 'un', 6.90, 6.90);
+  perform set_config('test.sp_photo_as_qr', r::text, false);
+  perform pg_temp.read_as_printed(r);
+  perform pg_temp.read_by_photo(r);
+  perform public.confirm_receipt(r, '[]');
 
   -- Digitada à mão, no mesmo mercado com CNPJ: nada.
   insert into public.receipts (store_id, purchased_at, source)
@@ -5822,9 +5855,9 @@ begin
     values (r, 'ACUCAR UNIAO 1KG', 'doces', 'un', 4.99, 4.99);
   perform pg_temp.confirm_as_read(r, '[]');
 
-  -- Foto sem chave num mercado com CNPJ: entra, com o nome dele.
+  -- QR sem chave num mercado com CNPJ: entra, com o nome dele.
   insert into public.receipts (store_id, purchased_at, source)
-    values (s_other, (d + time '13:00') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s_other, (d + time '13:00') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'OLEO LIZA 900ML', 'oleos', 'un', 7.49, 7.49);
   perform pg_temp.confirm_as_read(r, '[]');
@@ -5833,21 +5866,21 @@ begin
   -- cai depois de um espaço, que também sai).
   insert into public.stores (name, cnpj) values ('  ' || repeat('ABCDEFGHI ', 15) || ' ', '44555666000199') returning id into s;
   insert into public.receipts (store_id, purchased_at, source)
-    values (s, (d + time '13:30') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s, (d + time '13:30') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'VINAGRE CASTELO 750ML', 'temperos', 'un', 3.29, 3.29);
   perform pg_temp.confirm_as_read(r, '[]');
 
   -- Data no futuro (digitada errada na revisão): nada.
   insert into public.receipts (store_id, purchased_at, source)
-    values (s_ata, (today + 2 + time '10:00') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s_ata, (today + 2 + time '10:00') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'SAL CISNE 1KG', 'temperos', 'un', 2.99, 2.99);
   perform pg_temp.confirm_as_read(r, '[]');
 
   -- Rascunho: só a confirmação compartilha.
   insert into public.receipts (store_id, purchased_at, source)
-    values (s_ata, (d + time '14:00') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s_ata, (d + time '14:00') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'RASCUNHO NAO CONFIRMADO', 'graos', 'un', 1.00, 1.00);
 
@@ -5875,7 +5908,7 @@ begin
 
   n := n + 1;
   insert into public.receipts (store_id, purchased_at, source)
-    values (s_ata, (d + time '17:00') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s_ata, (d + time '17:00') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, position, raw_description, suggested_category, unit, unit_price, total_price) values
     (r, 0, 'ITEM SEM PISTA ' || n, null, 'un', 8.50, 8.50),
     (r, 1, 'SAL DE FRUTA ENO ' || n, 'temperos', 'un', 3.50, 3.50),
@@ -5899,7 +5932,7 @@ begin
 
     n := n + 1;
     insert into public.receipts (store_id, purchased_at, source)
-      values (s_big, (d + time '17:30') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+      values (s_big, (d + time '17:30') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
     insert into public.receipt_items (receipt_id, position, raw_description, suggested_category, unit, unit_price, total_price) values
       (r, 0, 'LINHA DE SAUDE ' || n, null, 'un', 8.50, 8.50),
       (r, 1, 'LEITE DA MESMA NOTA ' || n, 'laticinios', 'un', 5.49, 5.49);
@@ -5919,7 +5952,7 @@ begin
     n := n + 1;
     insert into public.stores (name, cnpj) values (pharmacy, '700000000000' || n) returning id into s;
     insert into public.receipts (store_id, purchased_at, source)
-      values (s, (d + time '18:00') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+      values (s, (d + time '18:00') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
     insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price) values
       (r, 'SAL DE FRUTA ENO', 'temperos', 'un', 3.50, 3.50),
       (r, 'AGUA OXIGENADA 10V', 'bebidas', 'un', 4.50, 4.50),
@@ -5935,7 +5968,7 @@ begin
     n := n + 1;
     insert into public.stores (name, cnpj) values (pharmacy, '710000000000' || n) returning id into s;
     insert into public.receipts (store_id, purchased_at, source)
-      values (s, (d + time '18:30') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+      values (s, (d + time '18:30') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
     insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
       values (r, 'FEIJAO CARIOCA 1KG', 'graos', 'un', 7.90, 7.90);
     perform pg_temp.confirm_as_read(r, '[]');
@@ -5943,12 +5976,12 @@ begin
 
   -- O teto por nota: com 301 linhas, nada; com 300, todas.
   insert into public.receipts (store_id, purchased_at, source)
-    values (s_big, (d + time '19:00') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s_big, (d + time '19:00') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, position, raw_description, suggested_category, unit, unit_price, total_price)
     select r, g, 'ITEM ALEM DO TETO ' || g, 'graos', 'un', 1 + g / 100.0, 1 + g / 100.0 from generate_series(1, 301) as g;
   perform pg_temp.confirm_as_read(r, '[]');
   insert into public.receipts (store_id, purchased_at, source)
-    values (s_big, (d + time '20:00') at time zone 'America/Sao_Paulo', 'ai') returning id into r;
+    values (s_big, (d + time '20:00') at time zone 'America/Sao_Paulo', 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, position, raw_description, suggested_category, unit, unit_price, total_price)
     select r, g, 'ITEM NO TETO ' || g, 'graos', 'un', 1 + g / 100.0, 1 + g / 100.0 from generate_series(1, 300) as g;
   perform pg_temp.confirm_as_read(r, '[]');
@@ -5985,7 +6018,7 @@ begin
   assert (select bool_and(extract(isodow from visible_on) = 1 and visible_on > today and visible_on <= today + 7) from public.shared_prices),
     'a Monday, after today, within a week';
   -- Do QR: o arroz (uma linha, o preço da última), a banana e a maçã, no dia de São Paulo das 22:30, com o
-  -- estado da chave. Da foto: o leite, no dia da 00:30, sem estado. E os três itens da nota sem remédio.
+  -- estado da chave. Da nota sem chave: o leite, no dia da 00:30, sem estado. E os três itens da nota sem remédio.
   assert (select array_agg(item_key || ' ' || unit || ' ' || seen_on || ' ' || unit_price || ' ' || coalesce(store_uf, '-') order by item_key)
             from public.shared_prices where store_cnpj = ata)
     = array[
@@ -6003,7 +6036,7 @@ begin
   assert (select array_agg(item_key || ' ' || unit || ' ' || seen_on || ' ' || unit_price || ' ' || coalesce(store_uf, '-') || ' ' || store_name order by item_key)
             from public.shared_prices where store_cnpj = '99888777000166')
     = array['CAFE PILAO 500G un ' || (today - 1) || ' 17.9000 35 SUPER OUTRO', 'OLEO LIZA 900ML un ' || d || ' 7.4900 - SUPER OUTRO'],
-    'a photo without an access key shares under the store CNPJ, without a state; a receipt confirmed after its day, on its purchase day';
+    'a receipt without an access key shares under the store CNPJ, without a state; a receipt confirmed after its day, on its purchase day';
   assert (select store_name from public.shared_prices where store_cnpj = '44555666000199') = rtrim(repeat('ABCDEFGHI ', 12)),
     'the store name is trimmed and cut at 120 characters';
   -- Zero, chave vazia, "outros" (o biscoito e o remédio que o app não reconheceu), higiene, categoria fora da
@@ -6021,6 +6054,8 @@ begin
   assert (select array_agg(store_name order by store_cnpj) from public.shared_prices where store_cnpj like '7100000000%' and item_key = 'FEIJAO CARIOCA 1KG')
     = array['PAGUE MENOS COMERCIO DE PRODUTOS ALIMENTICIOS LTDA', 'SUPERMERCADO PAGUE MENOS', 'SUPERMERC PAGUE MENOS LTDA', 'Mercado Pague-Menos'],
     'a supermarket called Pague Menos shares like any other store';
+  assert (select count(*) from public.shared_prices where item_key like 'FOTO %') = 0,
+    'a photo read shares nothing, also behind a receipt that says it came from the QR code';
   assert (select count(*) from public.shared_prices where item_key like 'ITEM ALEM DO TETO%') = 0, 'a receipt with more than 300 lines shares nothing';
   assert (select count(*) from public.shared_prices where store_cnpj = '55444333000122' and item_key like 'ITEM NO TETO%') = 300, 'one with 300 lines shares them all';
   -- O atacado, o outro mercado, a loja de nome comprido, as 300 do teto, os quatro leites e os quatro Pague Menos.
@@ -6032,7 +6067,7 @@ begin
 end $$;
 
 -- Quico: o mesmo arroz e a mesma banana, no mesmo atacado, no mesmo dia de compra, por outros preços e com
--- outro nome de loja; e o mesmo café de hoje, lido por foto (sem estado).
+-- outro nome de loja; e o mesmo café de hoje, numa nota sem chave (sem estado).
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'user_q', false) \gset
 select public.create_household('Casa do Quico', 'Quico') \gset
@@ -6051,7 +6086,7 @@ begin
     (r, 'BANANA PRATA', 'hortifruti', 'kg', 7.49, 7.49);
   perform pg_temp.confirm_as_read(r, '[]');
 
-  insert into public.receipts (store_id, source) values (s, 'ai') returning id into r;
+  insert into public.receipts (store_id, source) values (s, 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'CAFE PILAO 500G', 'cafe_cha', 'un', 19.50, 19.50);
   perform pg_temp.confirm_as_read(r, '[]');
@@ -6102,7 +6137,7 @@ begin
   -- O nome que o app inventa quando a leitura não trouxe nenhum não troca o nome de verdade; numa linha
   -- nova, vai ele mesmo.
   insert into public.stores (name, cnpj) values ('CNPJ ' || ata, ata) returning id into s;
-  insert into public.receipts (store_id, source) values (s, 'ai') returning id into r;
+  insert into public.receipts (store_id, source) values (s, 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price) values
     (r, 'CAFE PILAO 500G', 'cafe_cha', 'un', 20.00, 20.00),
     (r, 'MACARRAO RENATA 500G', 'graos', 'un', 3.99, 3.99);
@@ -6787,29 +6822,29 @@ declare
   line jsonb;
 begin
   insert into public.receipt_reads (household_id, source, store_cnpj, store_name, purchased_on, lines)
-    values (hh, 'ai', '33444555000166', 'DROGARIA SAO PAULO S/A', d,
+    values (hh, 'qrcode', '33444555000166', 'DROGARIA SAO PAULO S/A', d,
       jsonb_build_array(jsonb_build_object('description', 'AGUA MINERAL 500ML', 'unit', 'un', 'unit_price', 2.00)))
     returning id into rid;
   perform set_config('test.rr_read_c1', rid::text, false);
   insert into public.receipt_reads (household_id, source, store_cnpj, store_name, purchased_on, lines)
-    values (hh, 'ai', '44555666000177', 'SUPERMERCADO BOM PRECO', d,
+    values (hh, 'qrcode', '44555666000177', 'SUPERMERCADO BOM PRECO', d,
       jsonb_build_array(jsonb_build_object('description', 'AGUA MINERAL 1L', 'unit', 'un', 'unit_price', 3.00)))
     returning id into rid;
   perform set_config('test.rr_read_c2', rid::text, false);
   insert into public.receipt_reads (household_id, source, store_cnpj, store_name, purchased_on, lines)
-    values (hh, 'ai', '22333444000155', 'ATACADAO DO PORTO LTDA', d,
+    values (hh, 'qrcode', '22333444000155', 'ATACADAO DO PORTO LTDA', d,
       jsonb_build_array(jsonb_build_object('description', 'SUCO DEL VALLE 1L', 'unit', 'un', 'unit_price', 6.00)))
     returning id into rid;
   perform set_config('test.rr_read_reuse', rid::text, false);
   insert into public.receipt_reads (household_id, source, store_cnpj, store_name, purchased_on, lines)
-    values (hh, 'ai', '22333444000155', 'ATACADAO DO PORTO LTDA', d,
+    values (hh, 'qrcode', '22333444000155', 'ATACADAO DO PORTO LTDA', d,
       jsonb_build_array(jsonb_build_object('description', 'BOLACHA MARIA', 'unit', 'un', 'unit_price', 4.00)))
     returning id into rid;
   perform set_config('test.rr_read_redo', rid::text, false);
   select jsonb_agg(jsonb_build_object('description', 'LINHA LIDA DA NOTA GRANDE ' || g, 'unit', 'un', 'unit_price', 1 + g / 100.0) order by g)
     into line from generate_series(1, 1000) as g;
   insert into public.receipt_reads (household_id, source, store_cnpj, store_name, purchased_on, lines)
-    values (hh, 'ai', '55666777000188', 'MERCADO GRANDE DO PORTO', d, line)
+    values (hh, 'qrcode', '55666777000188', 'MERCADO GRANDE DO PORTO', d, line)
     returning id into rid;
   perform set_config('test.rr_read_big', rid::text, false);
 
@@ -6837,14 +6872,14 @@ begin
   -- (c) pelo nome IMPRESSO: a casa chamou a drogaria de "Mercado da rua", e nada entra.
   insert into public.stores (name, cnpj) values ('Mercado da rua', '33444555000166') returning id into s;
   insert into public.receipts (store_id, purchased_at, source, read_id)
-    values (s, d + time '10:00', 'ai', current_setting('test.rr_read_c1')::uuid) returning id into r;
+    values (s, d + time '10:00', 'qrcode', current_setting('test.rr_read_c1')::uuid) returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'AGUA MINERAL 500ML', 'bebidas', 'un', 2.00, 2.00);
   perform public.confirm_receipt(r, '[]');
   -- (c) pelo nome que a CASA deu: o impresso diz supermercado, a casa diz farmácia, e nada entra.
   insert into public.stores (name, cnpj) values ('Farmácia do Zé', '44555666000177') returning id into s;
   insert into public.receipts (store_id, purchased_at, source, read_id)
-    values (s, d + time '10:00', 'ai', current_setting('test.rr_read_c2')::uuid) returning id into r;
+    values (s, d + time '10:00', 'qrcode', current_setting('test.rr_read_c2')::uuid) returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'AGUA MINERAL 1L', 'bebidas', 'un', 3.00, 3.00);
   perform public.confirm_receipt(r, '[]');
@@ -6852,12 +6887,12 @@ begin
   -- A mesma leitura em duas notas: a primeira confirmada a usa e a apaga; a segunda fica sem leitura.
   select id into s from public.stores where cnpj = '22333444000155';
   insert into public.receipts (store_id, purchased_at, source, read_id)
-    values (s, d + time '11:00', 'ai', current_setting('test.rr_read_reuse')::uuid) returning id into r;
+    values (s, d + time '11:00', 'qrcode', current_setting('test.rr_read_reuse')::uuid) returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'SUCO DEL VALLE 1L', 'bebidas', 'un', 6.00, 6.00);
   perform set_config('test.rr_reuse_a', r::text, false);
   insert into public.receipts (store_id, purchased_at, source, read_id)
-    values (s, d + time '12:00', 'ai', current_setting('test.rr_read_reuse')::uuid) returning id into r;
+    values (s, d + time '12:00', 'qrcode', current_setting('test.rr_read_reuse')::uuid) returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'SUCO DEL VALLE 1L', 'bebidas', 'un', 6.00, 6.00);
   perform set_config('test.rr_reuse_b', r::text, false);
@@ -6867,7 +6902,7 @@ begin
 
   -- A nota que volta a rascunho e é confirmada de novo.
   insert into public.receipts (store_id, purchased_at, source, read_id)
-    values (s, d + time '13:00', 'ai', current_setting('test.rr_read_redo')::uuid) returning id into r;
+    values (s, d + time '13:00', 'qrcode', current_setting('test.rr_read_redo')::uuid) returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'BOLACHA MARIA', 'snacks', 'un', 4.00, 4.00);
   perform public.confirm_receipt(r, '[]');
@@ -6876,7 +6911,7 @@ begin
   -- A nota grande: 300 itens (o teto), cada um contra as 1000 linhas da leitura.
   insert into public.stores (name, cnpj) values ('Mercado grande', '55666777000188') returning id into s;
   insert into public.receipts (store_id, purchased_at, source, read_id)
-    values (s, d + time '14:00', 'ai', current_setting('test.rr_read_big')::uuid) returning id into r;
+    values (s, d + time '14:00', 'qrcode', current_setting('test.rr_read_big')::uuid) returning id into r;
   insert into public.receipt_items (receipt_id, position, raw_description, suggested_category, unit, unit_price, total_price)
     select r, g, 'linha lida da nota grande ' || g, 'graos', 'un', 1 + g / 100.0, 1 + g / 100.0 from generate_series(1, 300) as g;
   started := clock_timestamp();
@@ -7052,7 +7087,7 @@ begin
     insert into public.receipt_reads (household_id, source, access_key, store_cnpj, store_name, purchased_on, lines)
       values (
         hh,
-        case when k = 'qr' then 'qrcode' else 'ai' end,
+        case when k in ('qr', 'onlycpf') then 'qrcode' else 'ai' end,
         case k
           -- QR code: a chave do link, conferida na página da Sefaz; o dígito verificador nunca foi olhado aqui.
           when 'qr' then '35261066777888000199000000000000000000000002'
@@ -7113,7 +7148,7 @@ begin
             else (d + time '10:00') at time zone 'America/Sao_Paulo'
           end;
     insert into public.receipts (store_id, purchased_at, source, read_id)
-      values (s, bought, case when k = 'qr' then 'qrcode' else 'ai' end, current_setting('test.cf_read_' || k)::uuid)
+      values (s, bought, case when k in ('qr', 'onlycpf') then 'qrcode' else 'ai' end, current_setting('test.cf_read_' || k)::uuid)
       returning id into r;
     insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
       values (r, 'ITEM DA NOTA ' || upper(k), 'graos', 'un', 5.00, 5.00);
@@ -7130,21 +7165,15 @@ begin
   assert (select array_agg(item_key || ' | ' || store_name || ' | ' || coalesce(store_uf, '-') || ' | ' || seen_on order by item_key)
             from public.shared_prices)
     = array[
-      -- A chave errada é ignorada: compartilha sem estado.
-      'ITEM DA NOTA BADKEY | JOAO DA SILVA | - | ' || d,
-      'ITEM DA NOTA BADOTHER | JOAO DA SILVA | - | ' || d,
-      'ITEM DA NOTA MIDNIGHT | JOAO DA SILVA | - | ' || d,
-      -- A chave certa dá o estado.
-      'ITEM DA NOTA OK | JOAO DA SILVA | 41 | ' || d,
       'ITEM DA NOTA ONLYCPF | CNPJ 66777888000199 | - | ' || d,
       -- QR code: o mercado, o dia e a chave da leitura, mesmo com a nota mudada na revisão.
       'ITEM DA NOTA QR | MARIA DE SOUZA | 35 | ' || d
     ],
-    'the CPF leaves the store name; a photo shares only with the read''s CNPJ and São Paulo day; a key with a wrong check digit gives no state';
-  -- Foto com o mercado trocado (outro CNPJ, ou um sem CNPJ, ou nenhum), com a data trocada, ou com a chave certa
-  -- de outro emissor: nada.
-  assert (select count(*) from public.shared_prices where item_key ~ 'ITEM DA NOTA (STORE|HAND|NOSTORE|DAY|OTHER)$') = 0,
-    'a photo whose store or day was changed in the review stays at home';
+    'the CPF leaves the store name; only the QR code reads share';
+  -- Foto (20261219214809_shared_prices_qr_only.sql): nada, com ou sem chave, certa ou errada, com o mercado e o dia
+  -- da leitura ou trocados na revisão.
+  assert (select count(*) from public.shared_prices where item_key ~ 'ITEM DA NOTA (OK|STORE|HAND|NOSTORE|DAY|MIDNIGHT|BADKEY|BADOTHER|OTHER)$') = 0,
+    'a photo read stays at home';
   assert (select count(*) from public.shared_prices where store_name ~ '[0-9]{3}[.]?[0-9]{3}[.]?[0-9]{3}-?[0-9]{2}' and store_name !~ '^CNPJ ') = 0,
     'no CPF reached the shared table';
   assert (select count(*) from public.receipt_reads where household_id = current_setting('test.cf_house')::uuid) = 0,
@@ -14337,13 +14366,13 @@ declare
 begin
   insert into public.stores (name, cnpj) values ('DROGARIA SAO PAULO S/A', '61412110000155') returning id into s;
   update public.stores set name = 'Pacheco' where id = s;
-  insert into public.receipts (store_id, purchased_at, source) values (s, yesterday, 'ai') returning id into r;
+  insert into public.receipts (store_id, purchased_at, source) values (s, yesterday, 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'AGUA MINERAL 1,5L', 'bebidas', 'un', 3.50, 3.50);
   perform set_config('test.r_drug', r::text, false);
   insert into public.stores (name, cnpj) values ('SUPERMERCADO BOM PRECO LTDA', '22333444000155') returning id into s;
   update public.stores set name = 'Bom Preço' where id = s;
-  insert into public.receipts (store_id, purchased_at, source) values (s, yesterday, 'ai') returning id into r;
+  insert into public.receipts (store_id, purchased_at, source) values (s, yesterday, 'qrcode') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'AGUA MINERAL 1,5L', 'bebidas', 'un', 3.50, 3.50);
   perform set_config('test.r_market', r::text, false);
@@ -14361,7 +14390,7 @@ begin
       where r.id in (current_setting('test.r_drug')::uuid, current_setting('test.r_market')::uuid)
   loop
     insert into public.receipt_reads (household_id, source, access_key, store_cnpj, store_name, purchased_on, lines)
-      values (rc.household_id, 'ai', null, rc.cnpj, null, (rc.purchased_at at time zone 'America/Sao_Paulo')::date,
+      values (rc.household_id, 'qrcode', null, rc.cnpj, null, (rc.purchased_at at time zone 'America/Sao_Paulo')::date,
               jsonb_build_array(jsonb_build_object('description', 'AGUA MINERAL 1,5L', 'unit', 'un', 'unit_price', 3.50)))
       returning id into v;
     update public.receipts set read_id = v where id = rc.id;
@@ -15477,7 +15506,8 @@ begin
   perform public.confirm_receipt(r, '[]');
   assert (select status from public.receipts where id = r) = 'confirmed', 'an odd size in the read never stops the confirmation';
 
-  -- A foto (a IA) põe "un" também no fardo: o tamanho dela nunca vai, mesmo que uma função de outra versão o mande.
+  -- A foto (a IA) põe "un" também no fardo, e desde 20261219214809_shared_prices_qr_only.sql a foto nem compartilha:
+  -- nem o preço nem o tamanho vão, mesmo que uma função de outra versão o mande.
   insert into public.receipts (store_id, purchased_at, source) values (s, yesterday, 'ai') returning id into r;
   insert into public.receipt_items (receipt_id, raw_description, suggested_category, unit, unit_price, total_price)
     values (r, 'ARROZ FOTO 5KG', 'graos', 'un', 21.90, 21.90);
@@ -15493,7 +15523,6 @@ begin
       'ACUCAR DEMAIS 1KG -',
       'AGUA MIN 1 5L -',
       'ARROZ CINCO 5KG -',
-      'ARROZ FOTO 5KG -',
       'CERV SKOL LT 350ML l 0.350000',
       'CERV SKOL LT 350ML C 12 l 4.200000 x12',
       'FEIJAO CARIOCA 1KG -',

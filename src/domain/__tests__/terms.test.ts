@@ -51,10 +51,22 @@ describe('termos de uso', () => {
 
   it('os preços compartilhados: o que fica de fora, o que a revisão segura e o nome do mercado sem CPF', () => {
     const prices = section('Preços compartilhados');
-    for (const part of ['os suplementos', 'os primeiros socorros', 'os itens de higiene pessoal', 'o que você corrige na revisão', 'troca o mercado ou a data']) {
+    for (const part of ['os suplementos', 'os primeiros socorros', 'os itens de higiene pessoal', 'o que você corrige na revisão']) {
       expect(prices).toContain(part);
     }
     expect(prices).toContain('sem o CPF');
+  });
+
+  it('os preços compartilhados (19/12/2026): só a nota lida pelo QR code entra; a da foto fica na casa, e o aviso não volta', () => {
+    // A foto é lida pela IA numa imagem que a própria casa manda, e nada de fora a confere (auditoria de segurança,
+    // achado 9): só a página da Sefaz, buscada pelo servidor, alimenta a base comum. É compartilhar menos: a versão do
+    // texto muda, a do aceite não.
+    expect(TERMS_VERSION).toBe('2026-12-19');
+    expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
+    const prices = section('Preços compartilhados');
+    expect(prices).toContain('Quando você confirma uma nota lida pelo QR code, os preços que o app leu nela, na página da Sefaz, entram');
+    expect(prices).not.toContain('pelo QR code ou pela foto');
+    expect(prices).toContain('A nota lida pela foto também fica toda na casa');
   });
 
   it('os preços compartilhados: o código de barras do produto vai, e para quê; o código do próprio mercado não', () => {
@@ -302,7 +314,6 @@ describe('termos de uso', () => {
   it('o PDF do exame (09/12/2026): guardado como as fotos e lido pela IA como elas; a versão muda, e o aviso não volta', () => {
     // O exame já mandava o laudo (em foto) à IA e o guardava: o PDF é o mesmo documento em outro formato. O texto diz que
     // o PDF vai inteiro ao modelo: a função trava o leitor do próprio modelo, nunca o OCR de um terceiro.
-    expect(TERMS_VERSION).toBe('2026-12-09');
     expect(TERMS_ACCEPT_VERSION).toBe('2026-11-24');
     expect(termsNotice(['2026-11-24'])).toBeNull();
     expect(section('O que o app guarda e para quê')).toContain(

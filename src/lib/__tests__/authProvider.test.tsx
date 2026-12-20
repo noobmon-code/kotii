@@ -45,6 +45,7 @@ jest.mock('../recoveryLink', () => {
   return {
     mockLink: link,
     linkOwnerLookup: jest.fn(),
+    linkSessionRevoke: jest.fn(),
     createRecoveryLinkHandler: () => ({
       get pending() {
         return link.pending;

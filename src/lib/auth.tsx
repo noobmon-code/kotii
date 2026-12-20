@@ -16,7 +16,7 @@ import {
   startRecovery,
 } from './passwordRecovery';
 import { cacheHousehold, cacheOwners, forgetCache, queryClient, resumeQueue, setSessionValid } from './queryClient';
-import { createRecoveryLinkHandler, linkOwnerLookup } from './recoveryLink';
+import { createRecoveryLinkHandler, linkOwnerLookup, linkSessionRevoke } from './recoveryLink';
 import { takeRecoveryLink } from './recoveryLinkBoot';
 import { disableAllReminders, pruneHouseholdReminders } from './reminders';
 import { noteSignedIn, noteSignedOut, signOut } from './session';
@@ -84,6 +84,7 @@ const recoveryLink = createRecoveryLinkHandler(takeRecoveryLink(), {
   isConnectionError: isAuthRetryableFetchError,
   wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   notice: setLinkNotice,
+  revoke: linkSessionRevoke((url, init) => fetch(url, init), SUPABASE_URL, SUPABASE_ANON_KEY),
 });
 
 /** O app abriu pelo link do e-mail: enquanto ele é conferido, a tela diz o que está esperando (app/_layout). */

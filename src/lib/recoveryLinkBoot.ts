@@ -27,7 +27,10 @@ export function captureRecoveryLink(win: BootWindow | undefined): CapturedLink |
       // Não estabelece uma sessão deixando os tokens no endereço.
       return { error: LINK_REJECTED };
     }
-    return link.tokens ? { tokens: link.tokens } : { error: link.error };
+    if (link.tokens) return { tokens: link.tokens };
+    if (link.error) return { error: link.error };
+    // A sessão de outro link de e-mail (a confirmação do cadastro): saiu do endereço; lib/auth a encerra.
+    return link.discard ? { discard: link.discard } : null;
   } catch {
     return null;
   }

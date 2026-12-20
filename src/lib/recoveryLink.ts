@@ -10,10 +10,14 @@ export interface RecoveryTokens {
   refresh_token: string;
 }
 
-/** O que o endereço trazia quando o app abriu: os tokens, ou o que dizer à pessoa. */
+/**
+ * O que o endereço trazia quando o app abriu: os tokens, o que dizer à pessoa, ou o token de acesso de um link que
+ * não é o de recuperação (a confirmação do cadastro, por exemplo), a descartar: o app não usa essa sessão.
+ */
 export interface CapturedLink {
   tokens?: RecoveryTokens;
   error?: string;
+  discard?: string;
 }
 
 /** Uma conta, só com o que a pergunta de troca precisa. */
@@ -41,14 +45,18 @@ const AUTH_PARAMS = [
 export function parseRecoveryLink(href: string): (CapturedLink & { cleanUrl: string }) | null {
   const url = new URL(href);
   const hash = new URLSearchParams(url.hash.slice(1));
-  // O e-mail padrão devolve os tokens no fragmento. Outros tipos de login não entram aqui.
+  // O e-mail padrão devolve os tokens no fragmento. Só o de recuperação abre sessão aqui.
   const recovery = hash.get('type') === 'recovery';
+  // Os outros links de e-mail (a confirmação do cadastro, o link mágico, a troca de e-mail) também trazem uma
+  // sessão no fragmento. O app não a usa, mas ela não pode ficar no endereço e no histórico do navegador, onde
+  // quem lesse depois entraria na conta sem a senha: sai do endereço e é encerrada (discard).
+  const carriesSession = hash.has('access_token') || hash.has('refresh_token');
   // Link que falhou: no fragmento, qualquer um dos três (nem todo erro traz `error`). Na query (onde o
   // Supabase repete o erro em outro fluxo), só `error` acompanhado: um ?error= solto é de outra coisa e fica.
   const failedInQuery =
     url.searchParams.has('error') && (url.searchParams.has('error_code') || url.searchParams.has('error_description'));
   const failed = failedInQuery || ERROR_PARAMS.some((key) => hash.has(key));
-  if (!recovery && !failed) return null;
+  if (!recovery && !failed && !carriesSession) return null;
   const access_token = hash.get('access_token');
   const refresh_token = hash.get('refresh_token');
   for (const key of AUTH_PARAMS) hash.delete(key);
@@ -56,6 +64,7 @@ export function parseRecoveryLink(href: string): (CapturedLink & { cleanUrl: str
   url.hash = hash.toString();
   const cleanUrl = url.pathname + url.search + url.hash;
   if (failed) return { error: LINK_EXPIRED, cleanUrl };
+  if (!recovery) return access_token ? { discard: access_token, cleanUrl } : { cleanUrl };
   if (!access_token || !refresh_token) return { error: LINK_REJECTED, cleanUrl };
   return { tokens: { access_token, refresh_token }, cleanUrl };
 }
@@ -97,6 +106,34 @@ export function linkOwnerLookup(fetchFn: LinkFetch, projectUrl: string, anonKey:
   };
 }
 
+/** Só o que o pedido de encerrar usa do fetch (o do navegador serve). */
+type RevokeFetch = (
+  url: string,
+  init: { method: 'POST'; headers: Record<string, string>; signal: AbortSignal },
+) => Promise<unknown>;
+
+/**
+ * Encerra no Supabase a sessão de um link que o app não usa (POST /auth/v1/logout, só aquela sessão), num pedido à
+ * parte: a sessão guardada neste aparelho fica como está. Sem resposta, nada a fazer: o token já saiu do endereço.
+ */
+export function linkSessionRevoke(fetchFn: RevokeFetch, projectUrl: string, anonKey: string, timeoutMs = 10_000) {
+  return async (accessToken: string): Promise<void> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      await fetchFn(`${projectUrl.replace(/\/+$/, '')}/auth/v1/logout?scope=local`, {
+        method: 'POST',
+        headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` },
+        signal: controller.signal,
+      });
+    } catch {
+      // Melhor esforço.
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 export interface RecoveryLinkDeps {
   /** De quem é o token, sem tocar na sessão guardada (linkOwnerLookup). */
   identify: (accessToken: string) => Promise<LinkOwner>;
@@ -120,6 +157,8 @@ export interface RecoveryLinkDeps {
   wait: (ms: number) => Promise<void>;
   /** O que dizer à pessoa quando o link não deu certo (uma vez). */
   notice: (message: string) => void;
+  /** Encerra a sessão de um link que não é o de recuperação (linkSessionRevoke). */
+  revoke: (accessToken: string) => Promise<void>;
 }
 
 /** Tentativas enquanto a resposta for "sem conexão", com uma espera curta entre elas. */
@@ -139,6 +178,7 @@ function switchQuestion(link: LinkAccount, current: LinkAccount): string {
  */
 export function createRecoveryLinkHandler(link: CapturedLink | null, deps: RecoveryLinkDeps) {
   const linkError = link?.error ?? null;
+  let discard = link?.discard;
   let tokens = link?.tokens;
   let pending = Boolean(tokens);
   let result: Promise<void> | undefined;
@@ -195,6 +235,11 @@ export function createRecoveryLinkHandler(link: CapturedLink | null, deps: Recov
     run(): Promise<void> {
       if (result) return result;
       result = (async () => {
+        if (discard) {
+          const token = discard;
+          discard = undefined;
+          await deps.revoke(token).catch(() => undefined);
+        }
         let message = linkError;
         try {
           if (!message && tokens) message = await open(tokens);
